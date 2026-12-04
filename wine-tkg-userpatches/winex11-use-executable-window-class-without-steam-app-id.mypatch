@@ -1,0 +1,14 @@
+diff --git a/dlls/winex11.drv/window.c b/dlls/winex11.drv/window.c
+--- a/dlls/winex11.drv/window.c
++++ b/dlls/winex11.drv/window.c
+@@ -1255,8 +1255,8 @@
+             class_hints->res_name = proton_app_class;
+             class_hints->res_class = proton_app_class;
+         }else{
+-            class_hints->res_name = steam_proton;
+-            class_hints->res_class = steam_proton;
++            class_hints->res_name = process_name && *process_name ? process_name : steam_proton;
++            class_hints->res_class = class_hints->res_name;
+         }
+ 
+         XSetClassHint( display, window, class_hints );
