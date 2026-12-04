@@ -1,0 +1,103 @@
+diff --git a/dlls/winex11.drv/window.c b/dlls/winex11.drv/window.c
+--- a/dlls/winex11.drv/window.c
++++ b/dlls/winex11.drv/window.c
+@@ -1223,6 +1223,88 @@
+ }
+ 
+ 
++/* A Wine loader may invoke start.exe /exec to launch the requested image. */
++static BOOL has_shortcut_start_parent( unsigned int pid )
++{
++    PROCESS_BASIC_INFORMATION info;
++    OBJECT_ATTRIBUTES attr;
++    CLIENT_ID id;
++    HANDLE parent;
++    int unix_pid;
++    BOOL match;
++    char path[64], command[sizeof("start.exe\0/exec")];
++    FILE *file;
++
++    if (NtQueryInformationProcess( NtCurrentProcess(), ProcessBasicInformation,
++                                   &info, sizeof(info), NULL ))
++        return FALSE;
++
++    id.UniqueProcess = (HANDLE)info.InheritedFromUniqueProcessId;
++    id.UniqueThread = NULL;
++    InitializeObjectAttributes( &attr, NULL, 0, NULL, NULL );
++    if (NtOpenProcess( &parent, PROCESS_QUERY_INFORMATION, &attr, &id ))
++        return FALSE;
++
++    match = !NtQueryInformationProcess( parent, ProcessWineUnixPid, &unix_pid, sizeof(unix_pid), NULL )
++            && (unsigned int)unix_pid == pid;
++    NtClose( parent );
++    if (!match) return FALSE;
++
++    /* Only Wine's internal start.exe /exec helper may relay the hint. */
++    snprintf( path, sizeof(path), "/proc/%u/cmdline", pid );
++    if (!(file = fopen( path, "r" ))) return FALSE;
++    match = fread( command, 1, sizeof(command), file ) == sizeof(command) &&
++            !memcmp( command, "start.exe\0/exec", sizeof(command) );
++    fclose( file );
++    return match;
++}
++
++
++static BOOL is_shortcut_process(void)
++{
++    static const WCHAR start_exe[] = {'s','t','a','r','t','.','e','x','e',0};
++    const char *marker = getenv( "SODA_X11_WMCLASS_PROCESS" );
++    const char *target = getenv( "SODA_X11_WMCLASS_EXECUTABLE" );
++    WCHAR requested[MAX_PATH], actual[MAX_PATH];
++    unsigned long long start_time;
++    unsigned int pid;
++    char path[64], stat[1024], extra, *name, *field, *end;
++    FILE *file;
++    int i, count, actual_count;
++    BOOL delegated;
++
++    if (!target || !*target || !process_name || !*process_name ||
++        !marker || sscanf( marker, "%u:%llu%c", &pid, &start_time, &extra ) != 2)
++        return FALSE;
++
++    count = ntdll_umbstowcs( target, strlen(target) + 1, requested, ARRAY_SIZE(requested) );
++    actual_count = ntdll_umbstowcs( process_name, strlen(process_name) + 1, actual, ARRAY_SIZE(actual) );
++    if (count <= 0 || count != actual_count || requested[count - 1] || actual[count - 1] ||
++        wcsnicmp( requested, actual, count ))
++        return FALSE;
++
++    delegated = pid != (unsigned int)getpid();
++    if (delegated && (!wcsicmp( actual, start_exe ) ||
++                      !has_shortcut_start_parent( pid ))) return FALSE;
++
++    /* Linux start time distinguishes the launch process from a recycled PID. */
++    snprintf( path, sizeof(path), "/proc/%u/stat", pid );
++    if (!(file = fopen( path, "r" ))) return FALSE;
++    field = fgets( stat, sizeof(stat), file );
++    fclose( file );
++    if (!field || !(name = strchr( stat, '(' )) || !(field = strrchr( name, ')' ))) return FALSE;
++    if (delegated && (field - name != sizeof("(start.exe)") - 2 ||
++                      strncmp( name, "(start.exe)", sizeof("(start.exe)") - 1 )))
++        return FALSE;
++
++    /* The closing parenthesis ends field 2. The process start time is field 22. */
++    for (i = 2; i < 22; i++)
++        if (!(field = strchr( field + 1, ' ' ))) return FALSE;
++
++    return strtoull( field + 1, &end, 10 ) == start_time && end > field + 1 && *end == ' ';
++}
++
++
+ /***********************************************************************
+  *              set_initial_wm_hints
+  *
+@@ -1255,8 +1337,8 @@
+             class_hints->res_name = proton_app_class;
+             class_hints->res_class = proton_app_class;
+         }else{
+-            class_hints->res_name = steam_proton;
+-            class_hints->res_class = steam_proton;
++            class_hints->res_name = is_shortcut_process() ? process_name : steam_proton;
++            class_hints->res_class = class_hints->res_name;
+         }
+ 
+         XSetClassHint( display, window, class_hints );
