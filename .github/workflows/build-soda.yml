@@ -271,8 +271,12 @@ jobs:
           work = Path(os.environ['EAGLE_WORK'])
           run = json.loads((work / 'tests/runtime-run.json').read_text())
           assert run['head_repository']['full_name'] == os.environ['GITHUB_REPOSITORY']
+          published_runners = {
+              '35b2b28a1b6aa15ecca9409bbbeb05c65b0b6bc2',
+              'dcb4e370d61aa17887903fcf61cad1a9859dd09d',
+          }
           assert run['head_branch'] == os.environ['GITHUB_REF_NAME'] or (run['head_branch'] == 'soda' and
-              run['head_sha'] == '35b2b28a1b6aa15ecca9409bbbeb05c65b0b6bc2')
+              run['head_sha'] in published_runners)
           assert run['path'] == '.github/workflows/build-soda.yml'
           assert run['status'] == 'completed' and run['conclusion'] == 'success'
           runner, = (work / 'runner').glob('soda-*-x86_64')
