@@ -320,10 +320,6 @@ try:
     config = created.data['config']
     prefix = Path(ManagerUtils.get_bottle_path(config))
     assert config.Runner == runner.name
-    if os.environ.get('OFFICE_BUILTIN_GRAPHICS') == 'true':
-        checked('disable-dxvk', manager.set_graphics_component(config, 'dxvk', enabled=False))
-        assert not config.Parameters.dxvk and not config.Parameters.vkd3d
-    record('graphics-selection', dxvk=config.Parameters.dxvk, vkd3d=config.Parameters.vkd3d)
     if outlook_control:
         from bottles.backend.wine.winecfg import WineCfg
         import inspect
@@ -385,6 +381,10 @@ try:
     metadata = json.loads((output / 'office-installed-metadata.json').read_text())
     record('office-version-check', office_version=metadata['office_version'], files=files)
     record('office-installed', installed=True, files=files, dependencies=config.Installed_Dependencies)
+    if os.environ.get('OFFICE_BUILTIN_GRAPHICS') == 'true':
+        checked('disable-dxvk', manager.set_graphics_component(config, 'dxvk', enabled=False))
+        assert not config.Parameters.dxvk and not config.Parameters.vkd3d
+    record('graphics-selection', dxvk=config.Parameters.dxvk, vkd3d=config.Parameters.vkd3d)
     assert config.Runner == runner.name and tracing_supported(config)
     checked('enable-tracing', manager.update_config(config, 'eagle_tracing', True, 'Parameters'))
     record('stop-installer-prefix', cleanup=stop_prefix())
