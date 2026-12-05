@@ -167,7 +167,7 @@ def profile_controls():
                     subprocess.run(['xwininfo', '-root', '-tree'], stdout=windows, stderr=subprocess.STDOUT,
                                    check=True, timeout=10)
                 row['stop_requested'] = time.time()
-                closed = subprocess.run([str(runner / 'bin/wine'), 'taskkill', '/f', '/im', 'WINWORD.EXE'],
+                closed = subprocess.run([str(runner / 'bin/wine'), 'taskkill', '/f', '/im', filename],
                                         env=command.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30)
                 row['owned_stop_exit'] = closed.returncode
                 try:
