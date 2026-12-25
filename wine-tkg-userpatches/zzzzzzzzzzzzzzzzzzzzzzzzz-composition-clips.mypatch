@@ -1,0 +1,1308 @@
+--- a/dlls/windows.ui/composition.c
++++ b/dlls/windows.ui/composition.c
+@@ -18,6 +18,7 @@
+  */
+ 
+ #include <stdlib.h>
++#include <float.h>
+ #include <limits.h>
+ #include <math.h>
+ #include <stdint.h>
+@@ -1208,297 +1209,8 @@ static HRESULT visual_collection_create( IDCompositionVisual *parent, IVisualCol
+     return S_OK;
+ }
+ 
+-struct inset_clip
+-{
+-    IInsetClip IInsetClip_iface;
+-    ICompositionClip ICompositionClip_iface;
+-    ICompositionObject ICompositionObject_iface;
+-    ICompositor *compositor;
+-    FLOAT bottom, left, right, top;
+-    LONG ref;
+-};
+-
+-static inline struct inset_clip *impl_from_IInsetClip( IInsetClip *iface )
+-{
+-    return CONTAINING_RECORD( iface, struct inset_clip, IInsetClip_iface );
+-}
+-
+-static inline struct inset_clip *impl_from_ICompositionClip( ICompositionClip *iface )
+-{
+-    return CONTAINING_RECORD( iface, struct inset_clip, ICompositionClip_iface );
+-}
+-
+-static inline struct inset_clip *inset_clip_from_ICompositionObject( ICompositionObject *iface )
+-{
+-    return CONTAINING_RECORD( iface, struct inset_clip, ICompositionObject_iface );
+-}
+-
+-static HRESULT WINAPI inset_clip_QueryInterface( IInsetClip *iface, REFIID iid, void **out )
+-{
+-    struct inset_clip *impl = impl_from_IInsetClip( iface );
+-
+-    if (!out) return E_POINTER;
+-    if (IsEqualGUID( iid, &IID_IUnknown ) || IsEqualGUID( iid, &IID_IInspectable ) ||
+-        IsEqualGUID( iid, &IID_IAgileObject ) || IsEqualGUID( iid, &IID_IInsetClip ))
+-        *out = iface;
+-    else if (IsEqualGUID( iid, &IID_ICompositionClip ))
+-        *out = &impl->ICompositionClip_iface;
+-    else if (IsEqualGUID( iid, &IID_ICompositionObject ))
+-        *out = &impl->ICompositionObject_iface;
+-    else
+-    {
+-        *out = NULL;
+-        return E_NOINTERFACE;
+-    }
+-    IInsetClip_AddRef( iface );
+-    return S_OK;
+-}
+-
+-static ULONG WINAPI inset_clip_AddRef( IInsetClip *iface )
+-{
+-    return InterlockedIncrement( &impl_from_IInsetClip( iface )->ref );
+-}
+-
+-static ULONG WINAPI inset_clip_Release( IInsetClip *iface )
+-{
+-    struct inset_clip *impl = impl_from_IInsetClip( iface );
+-    ULONG ref = InterlockedDecrement( &impl->ref );
+-
+-    if (!ref)
+-    {
+-        ICompositor_Release( impl->compositor );
+-        free( impl );
+-    }
+-    return ref;
+-}
+-
+-static HRESULT WINAPI inset_clip_GetIids( IInsetClip *iface, ULONG *count, IID **iids )
+-{
+-    IID *values;
+-
+-    if (!count || !iids) return E_POINTER;
+-    if (!(values = CoTaskMemAlloc( 3 * sizeof(*values) ))) return E_OUTOFMEMORY;
+-    values[0] = IID_IInsetClip;
+-    values[1] = IID_ICompositionClip;
+-    values[2] = IID_ICompositionObject;
+-    *count = 3;
+-    *iids = values;
+-    return S_OK;
+-}
+-
+-static HRESULT WINAPI inset_clip_GetRuntimeClassName( IInsetClip *iface, HSTRING *name )
+-{
+-    if (!name) return E_POINTER;
+-    return WindowsCreateString( RuntimeClass_Windows_UI_Composition_InsetClip,
+-                                ARRAY_SIZE(RuntimeClass_Windows_UI_Composition_InsetClip) - 1, name );
+-}
+-
+-static HRESULT WINAPI inset_clip_GetTrustLevel( IInsetClip *iface, TrustLevel *level )
+-{
+-    if (!level) return E_POINTER;
+-    *level = BaseTrust;
+-    return S_OK;
+-}
+-
+-#define INSET_CLIP_PROPERTY(name, field) \
+-    static HRESULT WINAPI inset_clip_get_##name( IInsetClip *iface, FLOAT *value ) \
+-    { \
+-        if (!value) return E_POINTER; \
+-        *value = impl_from_IInsetClip( iface )->field; \
+-        return S_OK; \
+-    } \
+-    static HRESULT WINAPI inset_clip_put_##name( IInsetClip *iface, FLOAT value ) \
+-    { \
+-        impl_from_IInsetClip( iface )->field = value; \
+-        return S_OK; \
+-    }
+-
+-INSET_CLIP_PROPERTY( BottomInset, bottom )
+-INSET_CLIP_PROPERTY( LeftInset, left )
+-INSET_CLIP_PROPERTY( RightInset, right )
+-INSET_CLIP_PROPERTY( TopInset, top )
+-
+-static const IInsetClipVtbl inset_clip_vtbl =
+-{
+-    inset_clip_QueryInterface,
+-    inset_clip_AddRef,
+-    inset_clip_Release,
+-    inset_clip_GetIids,
+-    inset_clip_GetRuntimeClassName,
+-    inset_clip_GetTrustLevel,
+-    inset_clip_get_BottomInset,
+-    inset_clip_put_BottomInset,
+-    inset_clip_get_LeftInset,
+-    inset_clip_put_LeftInset,
+-    inset_clip_get_RightInset,
+-    inset_clip_put_RightInset,
+-    inset_clip_get_TopInset,
+-    inset_clip_put_TopInset,
+-};
+-
+-static HRESULT WINAPI composition_clip_QueryInterface( ICompositionClip *iface, REFIID iid, void **out )
+-{
+-    struct inset_clip *impl = impl_from_ICompositionClip( iface );
+-    return IInsetClip_QueryInterface( &impl->IInsetClip_iface, iid, out );
+-}
+-
+-static ULONG WINAPI composition_clip_AddRef( ICompositionClip *iface )
+-{
+-    struct inset_clip *impl = impl_from_ICompositionClip( iface );
+-    return IInsetClip_AddRef( &impl->IInsetClip_iface );
+-}
+-
+-static ULONG WINAPI composition_clip_Release( ICompositionClip *iface )
+-{
+-    struct inset_clip *impl = impl_from_ICompositionClip( iface );
+-    return IInsetClip_Release( &impl->IInsetClip_iface );
+-}
+-
+-static HRESULT WINAPI composition_clip_GetIids( ICompositionClip *iface, ULONG *count, IID **iids )
+-{
+-    struct inset_clip *impl = impl_from_ICompositionClip( iface );
+-    return IInsetClip_GetIids( &impl->IInsetClip_iface, count, iids );
+-}
+-
+-static HRESULT WINAPI composition_clip_GetRuntimeClassName( ICompositionClip *iface, HSTRING *name )
+-{
+-    struct inset_clip *impl = impl_from_ICompositionClip( iface );
+-    return IInsetClip_GetRuntimeClassName( &impl->IInsetClip_iface, name );
+-}
+-
+-static HRESULT WINAPI composition_clip_GetTrustLevel( ICompositionClip *iface, TrustLevel *level )
+-{
+-    struct inset_clip *impl = impl_from_ICompositionClip( iface );
+-    return IInsetClip_GetTrustLevel( &impl->IInsetClip_iface, level );
+-}
+-
+-static const ICompositionClipVtbl composition_clip_vtbl =
+-{
+-    composition_clip_QueryInterface,
+-    composition_clip_AddRef,
+-    composition_clip_Release,
+-    composition_clip_GetIids,
+-    composition_clip_GetRuntimeClassName,
+-    composition_clip_GetTrustLevel,
+-};
+-
+-static HRESULT WINAPI inset_clip_composition_object_QueryInterface( ICompositionObject *iface,
+-        REFIID iid, void **out )
+-{
+-    struct inset_clip *impl = inset_clip_from_ICompositionObject( iface );
+-    return IInsetClip_QueryInterface( &impl->IInsetClip_iface, iid, out );
+-}
+-
+-static ULONG WINAPI inset_clip_composition_object_AddRef( ICompositionObject *iface )
+-{
+-    struct inset_clip *impl = inset_clip_from_ICompositionObject( iface );
+-    return IInsetClip_AddRef( &impl->IInsetClip_iface );
+-}
+-
+-static ULONG WINAPI inset_clip_composition_object_Release( ICompositionObject *iface )
+-{
+-    struct inset_clip *impl = inset_clip_from_ICompositionObject( iface );
+-    return IInsetClip_Release( &impl->IInsetClip_iface );
+-}
+-
+-static HRESULT WINAPI inset_clip_composition_object_GetIids( ICompositionObject *iface,
+-        ULONG *count, IID **iids )
+-{
+-    struct inset_clip *impl = inset_clip_from_ICompositionObject( iface );
+-    return IInsetClip_GetIids( &impl->IInsetClip_iface, count, iids );
+-}
+-
+-static HRESULT WINAPI inset_clip_composition_object_GetRuntimeClassName( ICompositionObject *iface,
+-        HSTRING *name )
+-{
+-    struct inset_clip *impl = inset_clip_from_ICompositionObject( iface );
+-    return IInsetClip_GetRuntimeClassName( &impl->IInsetClip_iface, name );
+-}
+-
+-static HRESULT WINAPI inset_clip_composition_object_GetTrustLevel( ICompositionObject *iface,
+-        TrustLevel *level )
+-{
+-    struct inset_clip *impl = inset_clip_from_ICompositionObject( iface );
+-    return IInsetClip_GetTrustLevel( &impl->IInsetClip_iface, level );
+-}
+-
+-static HRESULT WINAPI inset_clip_composition_object_get_Compositor( ICompositionObject *iface,
+-        ICompositor **value )
+-{
+-    struct inset_clip *impl = inset_clip_from_ICompositionObject( iface );
+-
+-    if (!value) return E_POINTER;
+-    ICompositor_AddRef( impl->compositor );
+-    *value = impl->compositor;
+-    return S_OK;
+-}
+-
+-static HRESULT WINAPI inset_clip_composition_object_get_Dispatcher( ICompositionObject *iface,
+-        ICoreDispatcher **value )
+-{
+-    if (!value) return E_POINTER;
+-    *value = NULL;
+-    return S_OK;
+-}
+-
+-static HRESULT WINAPI inset_clip_composition_object_get_Properties( ICompositionObject *iface,
+-        ICompositionPropertySet **value )
+-{
+-    if (!value) return E_POINTER;
+-    *value = NULL;
+-    return S_OK;
+-}
+-
+-static HRESULT WINAPI inset_clip_composition_object_StartAnimation( ICompositionObject *iface,
+-        HSTRING name, ICompositionAnimation *animation )
+-{
+-    TRACE( "iface %p, name %s, animation %p.\n", iface, debugstr_hstring( name ), animation );
+-    return S_OK;
+-}
+-
+-static HRESULT WINAPI inset_clip_composition_object_StopAnimation( ICompositionObject *iface,
+-        HSTRING name )
+-{
+-    TRACE( "iface %p, name %s.\n", iface, debugstr_hstring( name ) );
+-    return S_OK;
+-}
+-
+-static const ICompositionObjectVtbl inset_clip_composition_object_vtbl =
+-{
+-    inset_clip_composition_object_QueryInterface,
+-    inset_clip_composition_object_AddRef,
+-    inset_clip_composition_object_Release,
+-    inset_clip_composition_object_GetIids,
+-    inset_clip_composition_object_GetRuntimeClassName,
+-    inset_clip_composition_object_GetTrustLevel,
+-    inset_clip_composition_object_get_Compositor,
+-    inset_clip_composition_object_get_Dispatcher,
+-    inset_clip_composition_object_get_Properties,
+-    inset_clip_composition_object_StartAnimation,
+-    inset_clip_composition_object_StopAnimation,
+-};
+-
+-static HRESULT inset_clip_create( ICompositor *compositor, FLOAT left, FLOAT top, FLOAT right,
+-        FLOAT bottom, IInsetClip **result )
+-{
+-    struct inset_clip *impl;
+-
+-    if (!result) return E_POINTER;
+-    *result = NULL;
+-    if (!(impl = calloc( 1, sizeof(*impl) ))) return E_OUTOFMEMORY;
+-    impl->IInsetClip_iface.lpVtbl = &inset_clip_vtbl;
+-    impl->ICompositionClip_iface.lpVtbl = &composition_clip_vtbl;
+-    impl->ICompositionObject_iface.lpVtbl = &inset_clip_composition_object_vtbl;
+-    impl->compositor = compositor;
+-    impl->left = left;
+-    impl->top = top;
+-    impl->right = right;
+-    impl->bottom = bottom;
+-    impl->ref = 1;
+-    ICompositor_AddRef( compositor );
+-    *result = &impl->IInsetClip_iface;
+-    return S_OK;
+-}
++static HRESULT composition_clip_create( ICompositor *compositor, FLOAT left, FLOAT top, FLOAT right,
++        FLOAT bottom, IInsetClip **result );
+ 
+ static const GUID composition_object2_iid = {0xef874ea1,0x5cff,0x4b68,{0x9e,0x30,0xa1,0x51,0x9d,0x08,0xba,0x03}};
+ static const GUID implicit_collection_iid = {0x0598a3ff,0x0a92,0x4c9d,{0xa4,0x27,0xb2,0x55,0x19,0x25,0x0d,0xbf}};
+@@ -6964,13 +6676,13 @@ static HRESULT WINAPI compositor_CreateInsetClipWithInsets( ICompositor *iface,
+ {
+     TRACE( "iface %p, insets %f/%f/%f/%f, result %p.\n", iface,
+            left, top, right, bottom, result );
+-    return inset_clip_create( iface, left, top, right, bottom, result );
++    return composition_clip_create( iface, left, top, right, bottom, result );
+ }
+ 
+ static HRESULT WINAPI compositor_CreateInsetClip( ICompositor *iface, IInsetClip **result )
+ {
+     TRACE( "iface %p, result %p.\n", iface, result );
+-    return inset_clip_create( iface, 0.0f, 0.0f, 0.0f, 0.0f, result );
++    return composition_clip_create( iface, 0.0f, 0.0f, 0.0f, 0.0f, result );
+ }
+ 
+ struct composition_scoped_batch_handler
+@@ -9252,47 +8964,653 @@ static void drop_shadow_snapshot( struct drop_shadow *impl, struct shadow_state
+     }
+ }
+ 
+-static const GUID implicit_pair_iid = {0x3b9a274f,0x891d,0x5208,{0x96,0xbb,0xe3,0xf4,0x0c,0x80,0x9e,0x9b}};
+-static const GUID implicit_iterator_iid = {0x85924e77,0xfc46,0x5a0d,{0xbd,0xaf,0x46,0x3c,0x4f,0x86,0xc1,0x72}};
+-static const GUID implicit_iterable_iid = {0xc739c420,0x64b2,0x53f2,{0x89,0xb9,0x05,0x90,0x6a,0xba,0x7c,0xb0}};
+-static const GUID implicit_view_iid = {0xb65e6ece,0xd9af,0x5d4a,{0xab,0xaa,0xc0,0x8e,0x34,0xa5,0xf8,0x15}};
+-#define IMPLICIT_INSPECTABLE(type) \
+-    HRESULT (WINAPI *QueryInterface)(type *,REFIID,void **); \
+-    ULONG (WINAPI *AddRef)(type *); \
+-    ULONG (WINAPI *Release)(type *); \
+-    HRESULT (WINAPI *GetIids)(type *,ULONG *,IID **); \
+-    HRESULT (WINAPI *GetRuntimeClassName)(type *,HSTRING *); \
+-    HRESULT (WINAPI *GetTrustLevel)(type *,TrustLevel *)
+-struct implicit_pair_iface;
+-struct implicit_pair_vtbl
++struct clip_state
+ {
+-    IMPLICIT_INSPECTABLE(struct implicit_pair_iface);
+-    HRESULT (WINAPI *get_Key)(struct implicit_pair_iface *,HSTRING *);
+-    HRESULT (WINAPI *get_Value)(struct implicit_pair_iface *,ICompositionAnimationBase **);
++    FLOAT left, top, right, bottom;
++    struct Vector2 anchor_point;
++    struct Vector2 center_point;
++    struct Vector2 offset;
++    struct Vector2 scale;
++    FLOAT rotation;
++    struct Matrix3x2 matrix;
+ };
+-struct implicit_pair_iface { const struct implicit_pair_vtbl *lpVtbl; };
+-struct implicit_iterator_iface;
+-struct implicit_iterator_vtbl
++
++#define CLIP_FIELD(field) offsetof(struct clip_state, field), sizeof(((struct clip_state *)0)->field)
++static const struct
+ {
+-    IMPLICIT_INSPECTABLE(struct implicit_iterator_iface);
+-    HRESULT (WINAPI *get_Current)(struct implicit_iterator_iface *,struct implicit_pair_iface **);
+-    HRESULT (WINAPI *get_HasCurrent)(struct implicit_iterator_iface *,boolean *);
+-    HRESULT (WINAPI *MoveNext)(struct implicit_iterator_iface *,boolean *);
+-    HRESULT (WINAPI *GetMany)(struct implicit_iterator_iface *,UINT32,struct implicit_pair_iface **,UINT32 *);
+-};
+-struct implicit_iterator_iface { const struct implicit_iterator_vtbl *lpVtbl; };
+-struct implicit_iterable_iface;
+-struct implicit_iterable_vtbl
++    const WCHAR *name;
++    SIZE_T offset;
++    SIZE_T size;
++    BOOL inset;
++    FLOAT unit;
++}
++clip_properties[] =
++{
++    {L"LeftInset", CLIP_FIELD(left), TRUE, 1.0f},
++    {L"TopInset", CLIP_FIELD(top), TRUE, 1.0f},
++    {L"RightInset", CLIP_FIELD(right), TRUE, 1.0f},
++    {L"BottomInset", CLIP_FIELD(bottom), TRUE, 1.0f},
++    {L"AnchorPoint.X", CLIP_FIELD(anchor_point.X), FALSE, 1.0f},
++    {L"AnchorPoint.Y", CLIP_FIELD(anchor_point.Y), FALSE, 1.0f},
++    {L"CenterPoint.X", CLIP_FIELD(center_point.X), FALSE, 1.0f},
++    {L"CenterPoint.Y", CLIP_FIELD(center_point.Y), FALSE, 1.0f},
++    {L"Offset.X", CLIP_FIELD(offset.X), FALSE, 1.0f},
++    {L"Offset.Y", CLIP_FIELD(offset.Y), FALSE, 1.0f},
++    {L"Scale.X", CLIP_FIELD(scale.X), FALSE, 1.0f},
++    {L"Scale.Y", CLIP_FIELD(scale.Y), FALSE, 1.0f},
++    {L"RotationAngle", CLIP_FIELD(rotation), FALSE, 1.0f},
++    {L"RotationAngleInDegrees", CLIP_FIELD(rotation), FALSE, M_PI / 180.0f},
++};
++#undef CLIP_FIELD
++
++/* An inset clip and a geometric clip differ only in their area. */
++struct composition_clip
+ {
+-    IMPLICIT_INSPECTABLE(struct implicit_iterable_iface);
+-    HRESULT (WINAPI *First)(struct implicit_iterable_iface *,struct implicit_iterator_iface **);
++    IInsetClip IInsetClip_iface;
++    ICompositionGeometricClip ICompositionGeometricClip_iface;
++    ICompositionClip ICompositionClip_iface;
++    ICompositionClip2 ICompositionClip2_iface;
++    ICompositionObject ICompositionObject_iface;
++    IClosable IClosable_iface;
++    struct collection_object2_state object2;
++    BOOL geometric;
++    BOOL closed;
++    LONG ref;
++    CRITICAL_SECTION cs;
++    ICompositor *compositor;
++    ICompositionPropertySet *properties;
++    ICompositionGeometry *geometry;
++    IExpressionAnimation *bindings[ARRAY_SIZE(clip_properties)];
++    struct clip_state state;
+ };
+-struct implicit_iterable_iface { const struct implicit_iterable_vtbl *lpVtbl; };
+-struct implicit_view_iface;
+-struct implicit_view_vtbl
++
++static inline struct composition_clip *impl_from_ICompositionClip( ICompositionClip *iface )
+ {
+-    IMPLICIT_INSPECTABLE(struct implicit_view_iface);
+-    HRESULT (WINAPI *Lookup)(struct implicit_view_iface *,HSTRING,ICompositionAnimationBase **);
++    return CONTAINING_RECORD( iface, struct composition_clip, ICompositionClip_iface );
++}
++
++static HRESULT WINAPI composition_clip_QueryInterface( ICompositionClip *iface, REFIID iid, void **out )
++{
++    struct composition_clip *impl = impl_from_ICompositionClip( iface );
++
++    TRACE( "iface %p, iid %s, out %p.\n", iface, debugstr_guid( iid ), out );
++    if (!out) return E_POINTER;
++    *out = NULL;
++    if (IsEqualGUID( iid, &IID_IUnknown ) || IsEqualGUID( iid, &IID_IInspectable ) ||
++            IsEqualGUID( iid, &IID_IAgileObject ) || IsEqualGUID( iid, &IID_ICompositionClip ))
++        *out = &impl->ICompositionClip_iface;
++    else if (!impl->geometric && IsEqualGUID( iid, &IID_IInsetClip )) *out = &impl->IInsetClip_iface;
++    else if (impl->geometric && IsEqualGUID( iid, &IID_ICompositionGeometricClip ))
++        *out = &impl->ICompositionGeometricClip_iface;
++    else if (IsEqualGUID( iid, &IID_ICompositionClip2 )) *out = &impl->ICompositionClip2_iface;
++    else if (IsEqualGUID( iid, &IID_ICompositionObject )) *out = &impl->ICompositionObject_iface;
++    else if (IsEqualGUID( iid, &IID_IClosable )) *out = &impl->IClosable_iface;
++    else if (IsEqualGUID( iid, &composition_object2_iid )) *out = &impl->object2.iface;
++    else
++    {
++        FIXME( "%s not implemented, returning E_NOINTERFACE.\n", debugstr_guid( iid ) );
++        return E_NOINTERFACE;
++    }
++    InterlockedIncrement( &impl->ref );
++    return S_OK;
++}
++
++static ULONG WINAPI composition_clip_AddRef( ICompositionClip *iface )
++{
++    return InterlockedIncrement( &impl_from_ICompositionClip( iface )->ref );
++}
++
++/* A closed clip keeps the area that a visual already uses. */
++static void composition_clip_close( struct composition_clip *impl )
++{
++    IExpressionAnimation *bindings[ARRAY_SIZE(clip_properties)];
++    ICompositionPropertySet *properties;
++    ICompositor *compositor;
++    IInspectable *implicit_animations;
++    HSTRING comment;
++    UINT i;
++
++    EnterCriticalSection( &impl->cs );
++    impl->closed = TRUE;
++    memcpy( bindings, impl->bindings, sizeof(bindings) );
++    memset( impl->bindings, 0, sizeof(impl->bindings) );
++    comment = impl->object2.comment;
++    implicit_animations = impl->object2.implicit_animations;
++    properties = impl->properties;
++    compositor = impl->compositor;
++    impl->object2.comment = NULL;
++    impl->object2.implicit_animations = NULL;
++    impl->properties = NULL;
++    impl->compositor = NULL;
++    LeaveCriticalSection( &impl->cs );
++    for (i = 0; i < ARRAY_SIZE(bindings); ++i)
++        if (bindings[i]) IExpressionAnimation_Release( bindings[i] );
++    collection_object2_release_state( comment, implicit_animations );
++    if (properties) ICompositionPropertySet_Release( properties );
++    if (compositor) ICompositor_Release( compositor );
++}
++
++static ULONG WINAPI composition_clip_Release( ICompositionClip *iface )
++{
++    struct composition_clip *impl = impl_from_ICompositionClip( iface );
++    ULONG ref = InterlockedDecrement( &impl->ref );
++
++    if (!ref)
++    {
++        composition_clip_close( impl );
++        if (impl->geometry) ICompositionGeometry_Release( impl->geometry );
++        DeleteCriticalSection( &impl->cs );
++        free( impl );
++    }
++    return ref;
++}
++
++static HRESULT WINAPI composition_clip_GetIids( ICompositionClip *iface, ULONG *count, IID **iids )
++{
++    IID *values;
++
++    if (!count || !iids) return E_POINTER;
++    *count = 0;
++    *iids = NULL;
++    if (!(values = CoTaskMemAlloc( 6 * sizeof(*values) ))) return E_OUTOFMEMORY;
++    values[0] = impl_from_ICompositionClip( iface )->geometric ? IID_ICompositionGeometricClip : IID_IInsetClip;
++    values[1] = IID_ICompositionClip;
++    values[2] = IID_ICompositionClip2;
++    values[3] = IID_ICompositionObject;
++    values[4] = composition_object2_iid;
++    values[5] = IID_IClosable;
++    *count = 6;
++    *iids = values;
++    return S_OK;
++}
++
++static HRESULT WINAPI composition_clip_GetRuntimeClassName( ICompositionClip *iface, HSTRING *name )
++{
++    const WCHAR *class_name = RuntimeClass_Windows_UI_Composition_InsetClip;
++
++    if (!name) return E_POINTER;
++    if (impl_from_ICompositionClip( iface )->geometric)
++        class_name = RuntimeClass_Windows_UI_Composition_CompositionGeometricClip;
++    return WindowsCreateString( class_name, wcslen( class_name ), name );
++}
++
++static HRESULT WINAPI composition_clip_GetTrustLevel( ICompositionClip *iface, TrustLevel *level )
++{
++    if (!level) return E_POINTER;
++    *level = BaseTrust;
++    return S_OK;
++}
++
++static const ICompositionClipVtbl composition_clip_vtbl =
++{
++    composition_clip_QueryInterface,
++    composition_clip_AddRef,
++    composition_clip_Release,
++    composition_clip_GetIids,
++    composition_clip_GetRuntimeClassName,
++    composition_clip_GetTrustLevel,
++};
++
++/* Setting a property stops the animations that drive it. */
++static HRESULT composition_clip_set( struct composition_clip *impl, SIZE_T offset, const void *value, SIZE_T size )
++{
++    IExpressionAnimation *bindings[ARRAY_SIZE(clip_properties)] = {0};
++    ICompositor *compositor;
++    UINT i;
++
++    EnterCriticalSection( &impl->cs );
++    if (impl->closed)
++    {
++        LeaveCriticalSection( &impl->cs );
++        return RO_E_CLOSED;
++    }
++    memcpy( (BYTE *)&impl->state + offset, value, size );
++    for (i = 0; i < ARRAY_SIZE(bindings); ++i)
++    {
++        if (clip_properties[i].offset >= offset + size ||
++                offset >= clip_properties[i].offset + clip_properties[i].size) continue;
++        bindings[i] = impl->bindings[i];
++        impl->bindings[i] = NULL;
++    }
++    compositor = impl->compositor;
++    ICompositor_AddRef( compositor );
++    LeaveCriticalSection( &impl->cs );
++    for (i = 0; i < ARRAY_SIZE(bindings); ++i)
++        if (bindings[i]) IExpressionAnimation_Release( bindings[i] );
++    compositor_notify_commit_needed( impl_from_ICompositor( compositor ) );
++    ICompositor_Release( compositor );
++    return S_OK;
++}
++
++static HRESULT composition_clip_get( struct composition_clip *impl, const void *field, void *value, SIZE_T size )
++{
++    HRESULT hr = S_OK;
++
++    if (!value) return E_POINTER;
++    EnterCriticalSection( &impl->cs );
++    if (impl->closed) hr = RO_E_CLOSED;
++    else memcpy( value, field, size );
++    LeaveCriticalSection( &impl->cs );
++    return hr;
++}
++
++#define COMPOSITION_CLIP_PROPERTY(pfx, iface_type, from, name, type, field) \
++    static HRESULT WINAPI pfx##_get_##name( iface_type *iface, type *value ) \
++    { \
++        struct composition_clip *impl = from( iface ); \
++        return composition_clip_get( impl, &impl->state.field, value, sizeof(*value) ); \
++    } \
++    static HRESULT WINAPI pfx##_put_##name( iface_type *iface, type value ) \
++    { \
++        return composition_clip_set( from( iface ), offsetof(struct clip_state, field), &value, sizeof(value) ); \
++    }
++
++DEFINE_IINSPECTABLE_( inset_clip, IInsetClip, struct composition_clip, impl_from_IInsetClip,
++        IInsetClip_iface, &impl->ICompositionClip_iface )
++COMPOSITION_CLIP_PROPERTY( inset_clip, IInsetClip, impl_from_IInsetClip, BottomInset, FLOAT, bottom )
++COMPOSITION_CLIP_PROPERTY( inset_clip, IInsetClip, impl_from_IInsetClip, LeftInset, FLOAT, left )
++COMPOSITION_CLIP_PROPERTY( inset_clip, IInsetClip, impl_from_IInsetClip, RightInset, FLOAT, right )
++COMPOSITION_CLIP_PROPERTY( inset_clip, IInsetClip, impl_from_IInsetClip, TopInset, FLOAT, top )
++
++static const IInsetClipVtbl inset_clip_vtbl =
++{
++    inset_clip_QueryInterface,
++    inset_clip_AddRef,
++    inset_clip_Release,
++    inset_clip_GetIids,
++    inset_clip_GetRuntimeClassName,
++    inset_clip_GetTrustLevel,
++    inset_clip_get_BottomInset,
++    inset_clip_put_BottomInset,
++    inset_clip_get_LeftInset,
++    inset_clip_put_LeftInset,
++    inset_clip_get_RightInset,
++    inset_clip_put_RightInset,
++    inset_clip_get_TopInset,
++    inset_clip_put_TopInset,
++};
++
++DEFINE_IINSPECTABLE_( clip2, ICompositionClip2, struct composition_clip, impl_from_ICompositionClip2,
++        ICompositionClip2_iface, &impl->ICompositionClip_iface )
++COMPOSITION_CLIP_PROPERTY( clip2, ICompositionClip2, impl_from_ICompositionClip2, AnchorPoint,
++        struct Vector2, anchor_point )
++COMPOSITION_CLIP_PROPERTY( clip2, ICompositionClip2, impl_from_ICompositionClip2, CenterPoint,
++        struct Vector2, center_point )
++COMPOSITION_CLIP_PROPERTY( clip2, ICompositionClip2, impl_from_ICompositionClip2, Offset, struct Vector2, offset )
++COMPOSITION_CLIP_PROPERTY( clip2, ICompositionClip2, impl_from_ICompositionClip2, RotationAngle, FLOAT, rotation )
++COMPOSITION_CLIP_PROPERTY( clip2, ICompositionClip2, impl_from_ICompositionClip2, Scale, struct Vector2, scale )
++COMPOSITION_CLIP_PROPERTY( clip2, ICompositionClip2, impl_from_ICompositionClip2, TransformMatrix,
++        struct Matrix3x2, matrix )
++
++static HRESULT WINAPI clip2_get_RotationAngleInDegrees( ICompositionClip2 *iface, FLOAT *value )
++{
++    HRESULT hr = clip2_get_RotationAngle( iface, value );
++
++    if (SUCCEEDED(hr)) *value *= 180.0f / M_PI;
++    return hr;
++}
++
++static HRESULT WINAPI clip2_put_RotationAngleInDegrees( ICompositionClip2 *iface, FLOAT value )
++{
++    return clip2_put_RotationAngle( iface, value * M_PI / 180.0f );
++}
++
++static const ICompositionClip2Vtbl clip2_vtbl =
++{
++    clip2_QueryInterface,
++    clip2_AddRef,
++    clip2_Release,
++    clip2_GetIids,
++    clip2_GetRuntimeClassName,
++    clip2_GetTrustLevel,
++    clip2_get_AnchorPoint,
++    clip2_put_AnchorPoint,
++    clip2_get_CenterPoint,
++    clip2_put_CenterPoint,
++    clip2_get_Offset,
++    clip2_put_Offset,
++    clip2_get_RotationAngle,
++    clip2_put_RotationAngle,
++    clip2_get_RotationAngleInDegrees,
++    clip2_put_RotationAngleInDegrees,
++    clip2_get_Scale,
++    clip2_put_Scale,
++    clip2_get_TransformMatrix,
++    clip2_put_TransformMatrix,
++};
++
++DEFINE_IINSPECTABLE_( geometric_clip, ICompositionGeometricClip, struct composition_clip,
++        impl_from_ICompositionGeometricClip, ICompositionGeometricClip_iface, &impl->ICompositionClip_iface )
++
++static HRESULT WINAPI geometric_clip_get_Geometry( ICompositionGeometricClip *iface, ICompositionGeometry **value )
++{
++    struct composition_clip *impl = impl_from_ICompositionGeometricClip( iface );
++    HRESULT hr;
++
++    if (!value) return E_POINTER;
++    *value = NULL;
++    EnterCriticalSection( &impl->cs );
++    hr = composition_clip_get( impl, &impl->geometry, value, sizeof(*value) );
++    if (SUCCEEDED(hr) && *value) ICompositionGeometry_AddRef( *value );
++    LeaveCriticalSection( &impl->cs );
++    return hr;
++}
++
++static HRESULT WINAPI geometric_clip_put_Geometry( ICompositionGeometricClip *iface, ICompositionGeometry *value )
++{
++    struct composition_clip *impl = impl_from_ICompositionGeometricClip( iface );
++    ICompositionGeometry *previous;
++    ICompositor *compositor;
++
++    TRACE( "iface %p, value %p.\n", iface, value );
++    EnterCriticalSection( &impl->cs );
++    if (impl->closed)
++    {
++        LeaveCriticalSection( &impl->cs );
++        return RO_E_CLOSED;
++    }
++    if (value) ICompositionGeometry_AddRef( value );
++    previous = impl->geometry;
++    impl->geometry = value;
++    compositor = impl->compositor;
++    ICompositor_AddRef( compositor );
++    LeaveCriticalSection( &impl->cs );
++    if (previous) ICompositionGeometry_Release( previous );
++    compositor_notify_commit_needed( impl_from_ICompositor( compositor ) );
++    ICompositor_Release( compositor );
++    return S_OK;
++}
++
++static HRESULT WINAPI geometric_clip_get_ViewBox( ICompositionGeometricClip *iface, ICompositionViewBox **value )
++{
++    ICompositionViewBox *view_box = NULL;
++
++    if (!value) return E_POINTER;
++    *value = NULL;
++    return composition_clip_get( impl_from_ICompositionGeometricClip( iface ), &view_box, value, sizeof(*value) );
++}
++
++static HRESULT WINAPI geometric_clip_put_ViewBox( ICompositionGeometricClip *iface, ICompositionViewBox *value )
++{
++    ICompositionViewBox *current;
++
++    if (!value) return geometric_clip_get_ViewBox( iface, &current );
++    FIXME( "iface %p, value %p stub!\n", iface, value );
++    return E_NOTIMPL;
++}
++
++static const ICompositionGeometricClipVtbl geometric_clip_vtbl =
++{
++    geometric_clip_QueryInterface,
++    geometric_clip_AddRef,
++    geometric_clip_Release,
++    geometric_clip_GetIids,
++    geometric_clip_GetRuntimeClassName,
++    geometric_clip_GetTrustLevel,
++    geometric_clip_get_Geometry,
++    geometric_clip_put_Geometry,
++    geometric_clip_get_ViewBox,
++    geometric_clip_put_ViewBox,
++};
++
++DEFINE_IINSPECTABLE_( clip_object, ICompositionObject, struct composition_clip,
++        composition_clip_from_ICompositionObject, ICompositionObject_iface, &impl->ICompositionClip_iface )
++
++static HRESULT WINAPI clip_object_get_Compositor( ICompositionObject *iface, ICompositor **value )
++{
++    struct composition_clip *impl = composition_clip_from_ICompositionObject( iface );
++    HRESULT hr;
++
++    if (!value) return E_POINTER;
++    *value = NULL;
++    EnterCriticalSection( &impl->cs );
++    hr = composition_clip_get( impl, &impl->compositor, value, sizeof(*value) );
++    if (SUCCEEDED(hr)) ICompositor_AddRef( *value );
++    LeaveCriticalSection( &impl->cs );
++    return hr;
++}
++
++static HRESULT WINAPI clip_object_get_Dispatcher( ICompositionObject *iface, ICoreDispatcher **value )
++{
++    ICoreDispatcher *dispatcher = NULL;
++
++    if (!value) return E_POINTER;
++    *value = NULL;
++    return composition_clip_get( composition_clip_from_ICompositionObject( iface ), &dispatcher,
++            value, sizeof(*value) );
++}
++
++static HRESULT WINAPI clip_object_get_Properties( ICompositionObject *iface, ICompositionPropertySet **value )
++{
++    struct composition_clip *impl = composition_clip_from_ICompositionObject( iface );
++    HRESULT hr;
++
++    if (!value) return E_POINTER;
++    *value = NULL;
++    EnterCriticalSection( &impl->cs );
++    hr = composition_clip_get( impl, &impl->properties, value, sizeof(*value) );
++    if (SUCCEEDED(hr)) ICompositionPropertySet_AddRef( *value );
++    LeaveCriticalSection( &impl->cs );
++    return hr;
++}
++
++static UINT composition_clip_find_property( struct composition_clip *impl, HSTRING name )
++{
++    const WCHAR *property = WindowsGetStringRawBuffer( name, NULL );
++    UINT i;
++
++    for (i = 0; i < ARRAY_SIZE(clip_properties); ++i)
++        if (!(clip_properties[i].inset && impl->geometric) && !wcscmp( property, clip_properties[i].name )) break;
++    return i;
++}
++
++static HRESULT WINAPI clip_object_StartAnimation( ICompositionObject *iface, HSTRING name,
++        ICompositionAnimation *animation )
++{
++    struct composition_clip *impl = composition_clip_from_ICompositionObject( iface );
++    IExpressionAnimation *expression, *copy, *previous;
++    FLOAT value;
++    UINT index;
++    HRESULT hr;
++
++    TRACE( "iface %p, name %s, animation %p.\n", iface, debugstr_hstring( name ), animation );
++    if (!name || !animation) return E_INVALIDARG;
++    if ((index = composition_clip_find_property( impl, name )) == ARRAY_SIZE(clip_properties))
++    {
++        FIXME( "property %s not implemented.\n", debugstr_hstring( name ) );
++        return E_INVALIDARG;
++    }
++    if (FAILED(ICompositionAnimation_QueryInterface( animation, &IID_IExpressionAnimation, (void **)&expression )))
++    {
++        if (FAILED(hr = scalar_key_frame_animation_get_final_value( animation, &value ))) return hr;
++        value *= clip_properties[index].unit;
++        return composition_clip_set( impl, clip_properties[index].offset, &value, sizeof(value) );
++    }
++    hr = expression_animation_clone( expression, &copy );
++    IExpressionAnimation_Release( expression );
++    if (FAILED(hr)) return hr;
++    EnterCriticalSection( &impl->cs );
++    if (impl->closed)
++    {
++        LeaveCriticalSection( &impl->cs );
++        IExpressionAnimation_Release( copy );
++        return RO_E_CLOSED;
++    }
++    previous = impl->bindings[index];
++    impl->bindings[index] = copy;
++    LeaveCriticalSection( &impl->cs );
++    if (previous) IExpressionAnimation_Release( previous );
++    return S_OK;
++}
++
++static HRESULT WINAPI clip_object_StopAnimation( ICompositionObject *iface, HSTRING name )
++{
++    struct composition_clip *impl = composition_clip_from_ICompositionObject( iface );
++    IExpressionAnimation *previous = NULL;
++    HRESULT hr = S_OK;
++    UINT index;
++
++    TRACE( "iface %p, name %s.\n", iface, debugstr_hstring( name ) );
++    if (!name) return E_INVALIDARG;
++    index = composition_clip_find_property( impl, name );
++    EnterCriticalSection( &impl->cs );
++    if (impl->closed) hr = RO_E_CLOSED;
++    else if (index < ARRAY_SIZE(clip_properties))
++    {
++        previous = impl->bindings[index];
++        impl->bindings[index] = NULL;
++    }
++    LeaveCriticalSection( &impl->cs );
++    if (previous) IExpressionAnimation_Release( previous );
++    return hr;
++}
++
++static const ICompositionObjectVtbl clip_object_vtbl =
++{
++    clip_object_QueryInterface,
++    clip_object_AddRef,
++    clip_object_Release,
++    clip_object_GetIids,
++    clip_object_GetRuntimeClassName,
++    clip_object_GetTrustLevel,
++    clip_object_get_Compositor,
++    clip_object_get_Dispatcher,
++    clip_object_get_Properties,
++    clip_object_StartAnimation,
++    clip_object_StopAnimation,
++};
++
++DEFINE_IINSPECTABLE_( clip_closable, IClosable, struct composition_clip, composition_clip_from_IClosable,
++        IClosable_iface, &impl->ICompositionClip_iface )
++
++static HRESULT WINAPI clip_closable_Close( IClosable *iface )
++{
++    composition_clip_close( composition_clip_from_IClosable( iface ) );
++    return S_OK;
++}
++
++static const IClosableVtbl clip_closable_vtbl =
++{
++    clip_closable_QueryInterface,
++    clip_closable_AddRef,
++    clip_closable_Release,
++    clip_closable_GetIids,
++    clip_closable_GetRuntimeClassName,
++    clip_closable_GetTrustLevel,
++    clip_closable_Close,
++};
++
++static HRESULT composition_clip_alloc( ICompositor *compositor, struct composition_clip **result )
++{
++    struct composition_clip *impl;
++    HRESULT hr;
++
++    if (!(impl = calloc( 1, sizeof(*impl) ))) return E_OUTOFMEMORY;
++    if (FAILED(hr = composition_property_set_create( compositor, &impl->properties )))
++    {
++        free( impl );
++        return hr;
++    }
++    impl->IInsetClip_iface.lpVtbl = &inset_clip_vtbl;
++    impl->ICompositionGeometricClip_iface.lpVtbl = &geometric_clip_vtbl;
++    impl->ICompositionClip_iface.lpVtbl = &composition_clip_vtbl;
++    impl->ICompositionClip2_iface.lpVtbl = &clip2_vtbl;
++    impl->ICompositionObject_iface.lpVtbl = &clip_object_vtbl;
++    impl->IClosable_iface.lpVtbl = &clip_closable_vtbl;
++    impl->object2.iface.lpVtbl = &collection_object2_vtbl;
++    impl->object2.object = &impl->ICompositionObject_iface;
++    impl->object2.cs = &impl->cs;
++    impl->object2.closed = &impl->closed;
++    impl->compositor = compositor;
++    ICompositor_AddRef( compositor );
++    impl->state.scale.X = impl->state.scale.Y = 1.0f;
++    impl->state.matrix.M11 = impl->state.matrix.M22 = 1.0f;
++    impl->ref = 1;
++    InitializeCriticalSection( &impl->cs );
++    *result = impl;
++    return S_OK;
++}
++
++static HRESULT composition_clip_create( ICompositor *compositor, FLOAT left, FLOAT top, FLOAT right,
++        FLOAT bottom, IInsetClip **result )
++{
++    struct composition_clip *impl;
++    HRESULT hr;
++
++    if (!result) return E_POINTER;
++    *result = NULL;
++    if (FAILED(hr = composition_clip_alloc( compositor, &impl ))) return hr;
++    impl->state.left = left;
++    impl->state.top = top;
++    impl->state.right = right;
++    impl->state.bottom = bottom;
++    *result = &impl->IInsetClip_iface;
++    return S_OK;
++}
++
++static void composition_clip_snapshot( struct composition_clip *impl, struct clip_state *state,
++        ICompositionGeometry **geometry )
++{
++    IExpressionAnimation *bindings[ARRAY_SIZE(clip_properties)];
++    FLOAT value;
++    UINT i;
++
++    EnterCriticalSection( &impl->cs );
++    *state = impl->state;
++    if ((*geometry = impl->geometry)) ICompositionGeometry_AddRef( *geometry );
++    for (i = 0; i < ARRAY_SIZE(bindings); ++i)
++        if ((bindings[i] = impl->bindings[i])) IExpressionAnimation_AddRef( bindings[i] );
++    LeaveCriticalSection( &impl->cs );
++    for (i = 0; i < ARRAY_SIZE(bindings); ++i)
++    {
++        if (!bindings[i]) continue;
++        if (SUCCEEDED(expression_animation_evaluate_scalar( bindings[i], &impl->ICompositionObject_iface, &value )))
++            *(FLOAT *)((BYTE *)state + clip_properties[i].offset) = value * clip_properties[i].unit;
++        IExpressionAnimation_Release( bindings[i] );
++    }
++}
++
++static const GUID implicit_pair_iid = {0x3b9a274f,0x891d,0x5208,{0x96,0xbb,0xe3,0xf4,0x0c,0x80,0x9e,0x9b}};
++static const GUID implicit_iterator_iid = {0x85924e77,0xfc46,0x5a0d,{0xbd,0xaf,0x46,0x3c,0x4f,0x86,0xc1,0x72}};
++static const GUID implicit_iterable_iid = {0xc739c420,0x64b2,0x53f2,{0x89,0xb9,0x05,0x90,0x6a,0xba,0x7c,0xb0}};
++static const GUID implicit_view_iid = {0xb65e6ece,0xd9af,0x5d4a,{0xab,0xaa,0xc0,0x8e,0x34,0xa5,0xf8,0x15}};
++#define IMPLICIT_INSPECTABLE(type) \
++    HRESULT (WINAPI *QueryInterface)(type *,REFIID,void **); \
++    ULONG (WINAPI *AddRef)(type *); \
++    ULONG (WINAPI *Release)(type *); \
++    HRESULT (WINAPI *GetIids)(type *,ULONG *,IID **); \
++    HRESULT (WINAPI *GetRuntimeClassName)(type *,HSTRING *); \
++    HRESULT (WINAPI *GetTrustLevel)(type *,TrustLevel *)
++struct implicit_pair_iface;
++struct implicit_pair_vtbl
++{
++    IMPLICIT_INSPECTABLE(struct implicit_pair_iface);
++    HRESULT (WINAPI *get_Key)(struct implicit_pair_iface *,HSTRING *);
++    HRESULT (WINAPI *get_Value)(struct implicit_pair_iface *,ICompositionAnimationBase **);
++};
++struct implicit_pair_iface { const struct implicit_pair_vtbl *lpVtbl; };
++struct implicit_iterator_iface;
++struct implicit_iterator_vtbl
++{
++    IMPLICIT_INSPECTABLE(struct implicit_iterator_iface);
++    HRESULT (WINAPI *get_Current)(struct implicit_iterator_iface *,struct implicit_pair_iface **);
++    HRESULT (WINAPI *get_HasCurrent)(struct implicit_iterator_iface *,boolean *);
++    HRESULT (WINAPI *MoveNext)(struct implicit_iterator_iface *,boolean *);
++    HRESULT (WINAPI *GetMany)(struct implicit_iterator_iface *,UINT32,struct implicit_pair_iface **,UINT32 *);
++};
++struct implicit_iterator_iface { const struct implicit_iterator_vtbl *lpVtbl; };
++struct implicit_iterable_iface;
++struct implicit_iterable_vtbl
++{
++    IMPLICIT_INSPECTABLE(struct implicit_iterable_iface);
++    HRESULT (WINAPI *First)(struct implicit_iterable_iface *,struct implicit_iterator_iface **);
++};
++struct implicit_iterable_iface { const struct implicit_iterable_vtbl *lpVtbl; };
++struct implicit_view_iface;
++struct implicit_view_vtbl
++{
++    IMPLICIT_INSPECTABLE(struct implicit_view_iface);
++    HRESULT (WINAPI *Lookup)(struct implicit_view_iface *,HSTRING,ICompositionAnimationBase **);
+     HRESULT (WINAPI *get_Size)(struct implicit_view_iface *,UINT32 *);
+     HRESULT (WINAPI *HasKey)(struct implicit_view_iface *,HSTRING,boolean *);
+     HRESULT (WINAPI *Split)(struct implicit_view_iface *,struct implicit_view_iface **,struct implicit_view_iface **);
+@@ -11268,21 +11586,6 @@ static HRESULT WINAPI compositor6_GetTrustLevel( struct compositor6_iface *iface
+     return ICompositor_GetTrustLevel( &impl->ICompositor_iface, level );
+ }
+ 
+-#define DEFINE_COMPOSITOR6_CREATE_METHOD(name) \
+-    static HRESULT WINAPI compositor6_##name( struct compositor6_iface *iface, \
+-            IInspectable **result ) \
+-    { \
+-        FIXME( "iface %p, result %p stub!\n", iface, result ); \
+-        if (!result) return E_POINTER; \
+-        *result = NULL; \
+-        return E_NOTIMPL; \
+-    }
+-
+-DEFINE_COMPOSITOR6_CREATE_METHOD(CreateGeometricClip)
+-
+-
+-#undef DEFINE_COMPOSITOR6_CREATE_METHOD
+-
+ static HRESULT WINAPI compositor6_CreateBooleanKeyFrameAnimation( struct compositor6_iface *iface,
+         IInspectable **result )
+ {
+@@ -11294,10 +11597,27 @@ static HRESULT WINAPI compositor6_CreateBooleanKeyFrameAnimation( struct composi
+ static HRESULT WINAPI compositor6_CreateGeometricClipWithGeometry( struct compositor6_iface *iface,
+         IInspectable *geometry, IInspectable **result )
+ {
+-    FIXME( "iface %p, geometry %p, result %p stub!\n", iface, geometry, result );
++    struct composition_clip *impl;
++    HRESULT hr;
++
++    TRACE( "iface %p, geometry %p, result %p.\n", iface, geometry, result );
+     if (!result) return E_POINTER;
+     *result = NULL;
+-    return E_NOTIMPL;
++    if (FAILED(hr = composition_clip_alloc( &impl_from_compositor6( iface )->ICompositor_iface, &impl ))) return hr;
++    impl->geometric = TRUE;
++    if (geometry && FAILED(hr = IInspectable_QueryInterface( geometry, &IID_ICompositionGeometry,
++            (void **)&impl->geometry )))
++    {
++        ICompositionClip_Release( &impl->ICompositionClip_iface );
++        return hr;
++    }
++    *result = (IInspectable *)&impl->ICompositionGeometricClip_iface;
++    return S_OK;
++}
++
++static HRESULT WINAPI compositor6_CreateGeometricClip( struct compositor6_iface *iface, IInspectable **result )
++{
++    return compositor6_CreateGeometricClipWithGeometry( iface, NULL, result );
+ }
+ 
+ static HRESULT WINAPI compositor6_CreateRedirectVisualWithSourceVisual( struct compositor6_iface *iface,
+@@ -12550,13 +12870,116 @@ static HRESULT draw_composition_shape( ID2D1DeviceContext *context, IComposition
+     return hr;
+ }
+ 
++enum clip_kind
++{
++    CLIP_KIND_NONE,
++    CLIP_KIND_RECT,
++    CLIP_KIND_LAYER,
++};
++
++static BOOL transform_keeps_axes( const D2D1_MATRIX_3X2_F *matrix )
++{
++    static const FLOAT epsilon = 1e-5f;
++
++    return (fabsf( matrix->_12 ) < epsilon && fabsf( matrix->_21 ) < epsilon) ||
++            (fabsf( matrix->_11 ) < epsilon && fabsf( matrix->_22 ) < epsilon);
++}
++
++/* The offset comes before the matrix here, unlike in a visual. Only an inset clip uses the anchor,
++ * which moves the area before everything else. */
++static D2D1_MATRIX_3X2_F composition_clip_get_transform( const struct clip_state *state, BOOL geometric,
++        FLOAT width, FLOAT height )
++{
++    FLOAT cosine = cosf( state->rotation ), sine = sinf( state->rotation );
++    FLOAT x = state->center_point.X, y = state->center_point.Y;
++    D2D1_MATRIX_3X2_F local = {state->scale.X * cosine, state->scale.X * sine,
++            -state->scale.Y * sine, state->scale.Y * cosine, 0.0f, 0.0f};
++    const struct Matrix3x2 *matrix = &state->matrix;
++
++    if (!geometric)
++    {
++        x += state->anchor_point.X * width;
++        y += state->anchor_point.Y * height;
++    }
++    local._31 = state->center_point.X + state->offset.X - x * local._11 - y * local._21;
++    local._32 = state->center_point.Y + state->offset.Y - x * local._12 - y * local._22;
++    return (D2D1_MATRIX_3X2_F){local._11 * matrix->M11 + local._12 * matrix->M21,
++            local._11 * matrix->M12 + local._12 * matrix->M22,
++            local._21 * matrix->M11 + local._22 * matrix->M21,
++            local._21 * matrix->M12 + local._22 * matrix->M22,
++            local._31 * matrix->M11 + local._32 * matrix->M21 + matrix->M31,
++            local._31 * matrix->M12 + local._32 * matrix->M22 + matrix->M32};
++}
++
++static HRESULT push_composition_clip( ID2D1DeviceContext *context, ICompositionClip *iface,
++        FLOAT width, FLOAT height, enum clip_kind *kind )
++{
++    struct composition_clip *clip = impl_from_ICompositionClip( iface );
++    ICompositionGeometry *composition_geometry;
++    D2D1_LAYER_PARAMETERS1 layer = {0};
++    D2D1_MATRIX_3X2_F world, transform;
++    D2D1_POINT_2F first, second;
++    ID2D1Geometry *geometry = NULL;
++    ID2D1Factory *factory;
++    struct clip_state state;
++    D2D1_RECT_F bounds;
++    HRESULT hr = S_OK;
++
++    *kind = CLIP_KIND_NONE;
++    composition_clip_snapshot( clip, &state, &composition_geometry );
++    if (clip->geometric && !composition_geometry) return S_OK;
++    transform = composition_clip_get_transform( &state, clip->geometric, width, height );
++    bounds.left = state.left;
++    bounds.top = state.top;
++    bounds.right = max( state.left, width - state.right );
++    bounds.bottom = max( state.top, height - state.bottom );
++    ID2D1DeviceContext_GetFactory( context, &factory );
++    if (composition_geometry)
++    {
++        hr = composition_path_geometry_get_geometry( composition_geometry, factory, &geometry );
++        ICompositionGeometry_Release( composition_geometry );
++        /* A geometry without a path leaves nothing visible. */
++        bounds = (D2D1_RECT_F){0};
++    }
++    else
++    {
++        ID2D1DeviceContext_GetTransform( context, &world );
++        if (!transform_keeps_axes( &transform ) || !transform_keeps_axes( &world ))
++            hr = ID2D1Factory_CreateRectangleGeometry( factory, &bounds, (ID2D1RectangleGeometry **)&geometry );
++    }
++    if (SUCCEEDED(hr) && geometry)
++    {
++        layer.contentBounds = (D2D1_RECT_F){-FLT_MAX, -FLT_MAX, FLT_MAX, FLT_MAX};
++        layer.geometricMask = geometry;
++        layer.maskAntialiasMode = D2D1_ANTIALIAS_MODE_PER_PRIMITIVE;
++        layer.maskTransform = transform;
++        layer.opacity = 1.0f;
++        ID2D1DeviceContext_PushLayer( context, &layer, NULL );
++        *kind = CLIP_KIND_LAYER;
++    }
++    else if (SUCCEEDED(hr))
++    {
++        first.x = bounds.left * transform._11 + bounds.top * transform._21 + transform._31;
++        first.y = bounds.left * transform._12 + bounds.top * transform._22 + transform._32;
++        second.x = bounds.right * transform._11 + bounds.bottom * transform._21 + transform._31;
++        second.y = bounds.right * transform._12 + bounds.bottom * transform._22 + transform._32;
++        bounds = (D2D1_RECT_F){min( first.x, second.x ), min( first.y, second.y ),
++                max( first.x, second.x ), max( first.y, second.y )};
++        ID2D1DeviceContext_PushAxisAlignedClip( context, &bounds, D2D1_ANTIALIAS_MODE_ALIASED );
++        *kind = CLIP_KIND_RECT;
++    }
++    if (geometry) ID2D1Geometry_Release( geometry );
++    ID2D1Factory_Release( factory );
++    return hr;
++}
++
+ static HRESULT draw_composition_visual( ID2D1DeviceContext *context, IVisual *visual,
+         FLOAT x, FLOAT y, FLOAT parent_width, FLOAT parent_height, FLOAT opacity, UINT depth )
+ {
+     struct sprite_visual *impl;
+     struct visual_collection *children;
+-    IInsetClip *clip = NULL;
+-    D2D1_RECT_F bounds, clip_bounds;
++    enum clip_kind clip_kind = CLIP_KIND_NONE;
++    D2D1_RECT_F bounds;
+     D2D1_MATRIX_3X2_F parent, local, transform;
+     FLOAT center_x, center_y;
+     FLOAT width, height;
+@@ -12605,15 +13028,8 @@ static HRESULT draw_composition_visual( ID2D1DeviceContext *context, IVisual *vi
+     ID2D1DeviceContext_SetTransform( context, &transform );
+     bounds = (D2D1_RECT_F){0.0f, 0.0f, width, height};
+ 
+-    if (impl->clip && SUCCEEDED(ICompositionClip_QueryInterface( impl->clip,
+-            &IID_IInsetClip, (void **)&clip )))
+-    {
+-        struct inset_clip *inset = impl_from_IInsetClip( clip );
+-        clip_bounds = (D2D1_RECT_F){bounds.left + inset->left, bounds.top + inset->top,
+-                bounds.right - inset->right, bounds.bottom - inset->bottom};
+-        ID2D1DeviceContext_PushAxisAlignedClip( context, &clip_bounds, D2D1_ANTIALIAS_MODE_ALIASED );
+-    }
+-    if (impl->is_redirect)
++    if (impl->clip) hr = push_composition_clip( context, impl->clip, width, height, &clip_kind );
++    if (SUCCEEDED(hr) && impl->is_redirect)
+     {
+         IVisual *source = visual_get_source(impl);
+         if (source)
+@@ -12661,11 +13077,8 @@ static HRESULT draw_composition_visual( ID2D1DeviceContext *context, IVisual *vi
+     for (i = 0; SUCCEEDED(hr) && i < children->count; ++i)
+         hr = draw_composition_visual( context, children->items[i], 0.0f, 0.0f, width, height,
+                 opacity, depth + 1 );
+-    if (clip)
+-    {
+-        ID2D1DeviceContext_PopAxisAlignedClip( context );
+-        IInsetClip_Release( clip );
+-    }
++    if (clip_kind == CLIP_KIND_LAYER) ID2D1DeviceContext_PopLayer( context );
++    else if (clip_kind == CLIP_KIND_RECT) ID2D1DeviceContext_PopAxisAlignedClip( context );
+     ID2D1DeviceContext_SetTransform( context, &parent );
+     return hr;
+ }
+--- a/include/windows.ui.composition.idl
++++ b/include/windows.ui.composition.idl
+@@ -61,6 +61,7 @@ namespace Windows.UI.Composition {
+     interface ICompositionShape;
+     interface ICompositionSpriteShape;
+     interface ICompositionGeometry;
++    interface ICompositionGeometricClip;
+     interface ICompositionPathGeometry;
+     interface ICompositionPath;
+     interface ICompositionPathFactory;
+@@ -156,6 +157,7 @@ namespace Windows.UI.Composition {
+     runtimeclass CompositionShape;
+     runtimeclass CompositionSpriteShape;
+     runtimeclass CompositionGeometry;
++    runtimeclass CompositionGeometricClip;
+     runtimeclass CompositionPathGeometry;
+     runtimeclass CompositionPath;
+     runtimeclass CompositionEffectSourceParameter;
+@@ -662,6 +664,43 @@ namespace Windows.UI.Composition {
+         [propput] HRESULT TrimStart([in] FLOAT value);
+     }
+ 
++    [
++        contract(Windows.Foundation.UniversalApiContract, 3.0),
++        exclusiveto(Windows.UI.Composition.CompositionClip),
++        uuid(5893e069-3516-40e1-89e0-5ba924927235)
++    ]
++    interface ICompositionClip2 : IInspectable
++    {
++        [propget] HRESULT AnchorPoint([out, retval] Windows.Foundation.Numerics.Vector2 *value);
++        [propput] HRESULT AnchorPoint([in] Windows.Foundation.Numerics.Vector2 value);
++        [propget] HRESULT CenterPoint([out, retval] Windows.Foundation.Numerics.Vector2 *value);
++        [propput] HRESULT CenterPoint([in] Windows.Foundation.Numerics.Vector2 value);
++        [propget] HRESULT Offset([out, retval] Windows.Foundation.Numerics.Vector2 *value);
++        [propput] HRESULT Offset([in] Windows.Foundation.Numerics.Vector2 value);
++        [propget] HRESULT RotationAngle([out, retval] FLOAT *value);
++        [propput] HRESULT RotationAngle([in] FLOAT value);
++        [propget] HRESULT RotationAngleInDegrees([out, retval] FLOAT *value);
++        [propput] HRESULT RotationAngleInDegrees([in] FLOAT value);
++        [propget] HRESULT Scale([out, retval] Windows.Foundation.Numerics.Vector2 *value);
++        [propput] HRESULT Scale([in] Windows.Foundation.Numerics.Vector2 value);
++        [propget] HRESULT TransformMatrix([out, retval] Windows.Foundation.Numerics.Matrix3x2 *value);
++        [propput] HRESULT TransformMatrix([in] Windows.Foundation.Numerics.Matrix3x2 value);
++    }
++
++    [
++        contract(Windows.Foundation.UniversalApiContract, 7.0),
++        exclusiveto(Windows.UI.Composition.CompositionGeometricClip),
++        uuid(c840b581-81c9-4444-a2c1-ccaece3a50e5)
++    ]
++    interface ICompositionGeometricClip : IInspectable
++        requires Windows.UI.Composition.ICompositionClip, Windows.UI.Composition.ICompositionClip2, Windows.UI.Composition.ICompositionObject
++    {
++        [propget] HRESULT Geometry([out, retval] Windows.UI.Composition.CompositionGeometry **value);
++        [propput] HRESULT Geometry([in] Windows.UI.Composition.CompositionGeometry *value);
++        [propget] HRESULT ViewBox([out, retval] Windows.UI.Composition.CompositionViewBox **value);
++        [propput] HRESULT ViewBox([in] Windows.UI.Composition.CompositionViewBox *value);
++    }
++
+     [
+         contract(Windows.Foundation.UniversalApiContract, 6.0),
+         exclusiveto(Windows.UI.Composition.CompositionPathGeometry),
+@@ -1290,7 +1329,7 @@ namespace Windows.UI.Composition {
+     runtimeclass CompositionClip : Windows.UI.Composition.CompositionObject
+     {
+         [default] interface Windows.UI.Composition.ICompositionClip;
+-        /* [contract(Windows.Foundation.UniversalApiContract, 3.0)] interface Windows.UI.Composition.ICompositionClip2; */
++        [contract(Windows.Foundation.UniversalApiContract, 3.0)] interface Windows.UI.Composition.ICompositionClip2;
+     }
+ 
+     [
+@@ -1434,6 +1473,18 @@ namespace Windows.UI.Composition {
+         interface Windows.UI.Composition.ICompositionObject;
+     }
+ 
++    [
++        contract(Windows.Foundation.UniversalApiContract, 7.0),
++        threading(both)
++    ]
++    runtimeclass CompositionGeometricClip : Windows.UI.Composition.CompositionClip
++    {
++        [default] interface Windows.UI.Composition.ICompositionGeometricClip;
++        interface Windows.UI.Composition.ICompositionClip;
++        interface Windows.UI.Composition.ICompositionClip2;
++        interface Windows.UI.Composition.ICompositionObject;
++    }
++
+     [
+         contract(Windows.Foundation.UniversalApiContract, 6.0),
+         threading(both)

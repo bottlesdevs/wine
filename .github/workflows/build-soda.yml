@@ -923,7 +923,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: record CompositionPath results
+      - name: record Composition results
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -938,9 +938,13 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or !$visualStudio) { throw 'Visual C++ tools not found' }
           $vcvars = Join-Path $visualStudio 'VC/Auxiliary/Build/vcvarsall.bat'
           $source = Join-Path $env:GITHUB_WORKSPACE '.github/soda-composition-path.cpp'
+          $shadow = Join-Path $env:GITHUB_WORKSPACE '.github/soda-composition-shadow.cpp'
+          $clip = Join-Path $env:GITHUB_WORKSPACE '.github/soda-composition-clip.cpp'
           @{
             revision = $env:GITHUB_SHA
             source_sha256 = (Get-FileHash -Algorithm SHA256 $source).Hash.ToLowerInvariant()
+            shadow_sha256 = (Get-FileHash -Algorithm SHA256 $shadow).Hash.ToLowerInvariant()
+            clip_sha256 = (Get-FileHash -Algorithm SHA256 $clip).Hash.ToLowerInvariant()
           } | ConvertTo-Json | Set-Content -Encoding utf8 (Join-Path $work 'source.json')
           $failed = $false
           foreach ($bits in @(64, 32)) {
@@ -953,11 +957,19 @@ jobs:
               "call `"$vcvars`" $target",
               'if errorlevel 1 exit /b %errorlevel%',
               "cl /nologo /W4 /WX /O2 /MT /EHsc /std:c++17 /TP `"$source`" /Fe:`"$exe`" /Fo:`"$obj`" /link runtimeobject.lib ole32.lib uuid.lib d2d1.lib CoreMessaging.lib user32.lib gdi32.lib",
+              'if errorlevel 1 exit /b %errorlevel%',
+              "cl /nologo /W4 /WX /O2 /MT /EHsc /std:c++17 /TP `"$shadow`" /Fe:`"$(Join-Path $work "composition-shadow$bits.exe")`" /Fo:`"$(Join-Path $work "composition-shadow$bits.obj")`" /link runtimeobject.lib ole32.lib uuid.lib CoreMessaging.lib user32.lib gdi32.lib",
+              'if errorlevel 1 exit /b %errorlevel%',
+              "cl /nologo /W4 /WX /O2 /MT /EHsc /std:c++17 /TP `"$clip`" /Fe:`"$(Join-Path $work "composition-clip$bits.exe")`" /Fo:`"$(Join-Path $work "composition-clip$bits.obj")`" /link runtimeobject.lib ole32.lib uuid.lib d2d1.lib CoreMessaging.lib user32.lib gdi32.lib",
               'exit /b %errorlevel%'
             ) | Set-Content -Encoding ascii $script
             & cmd.exe /d /c $script
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             & $exe | Tee-Object -FilePath (Join-Path $work "composition-path$bits.log")
+            if ($LASTEXITCODE -ne 0) { $failed = $true }
+            & (Join-Path $work "composition-shadow$bits.exe") | Tee-Object -FilePath (Join-Path $work "composition-shadow$bits.log")
+            if ($LASTEXITCODE -ne 0) { $failed = $true }
+            & (Join-Path $work "composition-clip$bits.exe") | Tee-Object -FilePath (Join-Path $work "composition-clip$bits.log")
             if ($LASTEXITCODE -ne 0) { $failed = $true }
             $child = Start-Process -FilePath $exe -ArgumentList 'clear-path' -NoNewWindow -PassThru `
               -RedirectStandardOutput (Join-Path $work "composition-path$bits-clear.log")
@@ -2644,7 +2656,7 @@ jobs:
           path: ~/artifacts/Soda-${{ github.run_id }}-${{ github.run_attempt }}-composition-path-native
 
       - name: verify Composition path geometry and pixels
-        timeout-minutes: 5
+        timeout-minutes: 10
         working-directory: /home/runner/work/wine-tkg-git/wine-tkg-git/
         run: |
           runner_dir="$(find non-makepkg-builds -mindepth 1 -maxdepth 1 -type d -name 'wine-tkg-*' -print -quit)"
@@ -2663,30 +2675,48 @@ jobs:
           from pathlib import Path
           native = Path(os.environ['PATH_NATIVE'])
           source = json.loads((native / 'source.json').read_text(encoding='utf-8-sig'))
-          expected = Path(os.environ['GITHUB_WORKSPACE'], '.github/soda-composition-path.cpp').read_bytes()
           assert source['revision'] == os.environ['GITHUB_SHA']
-          assert source['source_sha256'] in (hashlib.sha256(expected).hexdigest(),
-              hashlib.sha256(expected.replace(b'\n', b'\r\n')).hexdigest())
-          for bits, machine in ((32, 0x14c), (64, 0x8664)):
-              data = (native / f'composition-path{bits}.exe').read_bytes()
-              offset, = struct.unpack_from('<I', data, 0x3c)
-              assert data[offset:offset+4] == b'PE\0\0'
-              assert struct.unpack_from('<H', data, offset+4)[0] == machine
+          for name, key in (('path', 'source_sha256'), ('shadow', 'shadow_sha256'), ('clip', 'clip_sha256')):
+              expected = Path(os.environ['GITHUB_WORKSPACE'], f'.github/soda-composition-{name}.cpp').read_bytes()
+              assert source[key] in (hashlib.sha256(expected).hexdigest(),
+                  hashlib.sha256(expected.replace(b'\n', b'\r\n')).hexdigest())
+              for bits, machine in ((32, 0x14c), (64, 0x8664)):
+                  data = (native / f'composition-{name}{bits}.exe').read_bytes()
+                  offset, = struct.unpack_from('<I', data, 0x3c)
+                  assert data[offset:offset+4] == b'PE\0\0'
+                  assert struct.unpack_from('<H', data, offset+4)[0] == machine
           PYTHON
           trap '"$PATH_RUNNER/bin/wineserver" -k; "$PATH_RUNNER/bin/wineserver" -w' EXIT
           xvfb-run -a bash "$GITHUB_WORKSPACE/.github/soda-test-desktop.sh" "$work/compositor.log" sh -ec '
             "$PATH_RUNNER/bin/wine" wineboot -u > "$PATH_RESULTS/wineboot.log" 2>&1
             for bits in 64 32; do
-              timeout 60 "$PATH_RUNNER/bin/wine" "$PATH_NATIVE/composition-path$bits.exe" \
-                > "$PATH_RESULTS/composition-path$bits.log" 2> "$PATH_RESULTS/composition-path$bits.stderr"
+              for name in path shadow clip; do
+                timeout 60 "$PATH_RUNNER/bin/wine" "$PATH_NATIVE/composition-$name$bits.exe" \
+                  > "$PATH_RESULTS/composition-$name$bits.log" 2> "$PATH_RESULTS/composition-$name$bits.stderr"
+              done
             done
           '
           python3 - <<'PYTHON'
-          import json, os
+          import json, os, re
           from pathlib import Path
           native = Path(os.environ['PATH_NATIVE'])
           results = Path(os.environ['PATH_RESULTS'])
           comparisons = {}
+          # Wine does not smooth slanted edges, and its blur differs from Windows by a few levels.
+          blurred = re.compile('case=render-(default|wide|scaled)-blur ')
+          slanted = re.compile('case=render-(inset|geometry)-tilted ')
+          def close(actual, reference):
+              if actual == reference: return True
+              left, right = actual.split(), reference.split()
+              if left[0] != right[0] or len(left) != len(right): return False
+              if blurred.match(reference):
+                  return all(abs(a - b) <= 12 for x, y in zip(left[1:], right[1:])
+                             for a, b in zip(bytes.fromhex(x), bytes.fromhex(y)))
+              if slanted.match(reference):
+                  area, expected = ([int(value) for value in row[1].split('=')[1].split(',')] for row in (left, right))
+                  count, total = (int(row[2].split('=')[1]) for row in (left, right))
+                  return all(abs(a - b) <= 1 for a, b in zip(area, expected)) and abs(count - total) * 5 <= total
+              return False
           for bits in (32, 64):
               def records(path):
                   return [line for line in path.read_text(encoding='utf-8-sig').splitlines() if line.startswith('case=')]
@@ -2696,6 +2726,14 @@ jobs:
               assert len([row for row in reference if row.startswith('case=path-render ')]) == 5
               assert actual == reference, (bits, [(a, b) for a, b in zip(actual, reference) if a != b], len(actual))
               comparisons[str(bits)] = {'rows': len(actual), 'pixel_scenes': 5, 'matches_windows': True}
+              for name in ('shadow', 'clip'):
+                  reference = records(native / f'composition-{name}{bits}.log')
+                  actual = records(results / f'composition-{name}{bits}.log')
+                  assert reference[-1] == 'case=finished failed=0', (name, bits, reference[-1:])
+                  assert len(actual) == len(reference), (name, bits, len(actual), len(reference))
+                  different = [pair for pair in zip(actual, reference) if not close(*pair)]
+                  assert not different, (name, bits, different)
+                  comparisons[f'{name}{bits}'] = {'rows': len(actual), 'matches_windows': True}
           (results / 'comparison.json').write_text(json.dumps(comparisons, indent=2) + '\n')
           PYTHON
 
