@@ -333,33 +333,67 @@ static BOOL null_call_return(HANDLE handle, STACKFRAME64 *stack, CONTEXT *contex
     return TRUE;
 }
 
+static BOOL executable_module_address(HANDLE handle, ULONG_PTR address)
+{
+    MEMORY_BASIC_INFORMATION memory;
+    return address && VirtualQueryEx(handle, (void *)address, &memory, sizeof(memory)) &&
+        memory.State == MEM_COMMIT && !(memory.Protect & (PAGE_GUARD | PAGE_NOACCESS)) &&
+        (memory.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)) &&
+        SymGetModuleBase64(handle, address);
+}
+
 static void null_stack_candidates(HANDLE handle, DWORD64 sp)
 {
     ULONG_PTR addresses[128];
     MEMORY_BASIC_INFORMATION memory;
-    SIZE_T copied, size;
+    SIZE_T copied = 0, size;
     unsigned i, count = 0;
 
     printf(",\"stack_candidates\":[");
-    if (!VirtualQueryEx(handle, (void *)(ULONG_PTR)sp, &memory, sizeof(memory)) ||
-        memory.State != MEM_COMMIT || (memory.Protect & (PAGE_GUARD | PAGE_NOACCESS))) goto done;
-    size = (ULONG_PTR)memory.BaseAddress + memory.RegionSize - sp;
-    if (size > sizeof(addresses)) size = sizeof(addresses);
-    if (!ReadProcessMemory(handle, (void *)(ULONG_PTR)sp, addresses, size, &copied)) goto done;
+    if (VirtualQueryEx(handle, (void *)(ULONG_PTR)sp, &memory, sizeof(memory)) &&
+        memory.State == MEM_COMMIT && !(memory.Protect & (PAGE_GUARD | PAGE_NOACCESS)))
+    {
+        size = (ULONG_PTR)memory.BaseAddress + memory.RegionSize - sp;
+        if (size > sizeof(addresses)) size = sizeof(addresses);
+        if (!ReadProcessMemory(handle, (void *)(ULONG_PTR)sp, addresses, size, &copied)) copied = 0;
+    }
     for (i = 0; i < copied / sizeof(addresses[0]) && count < 16; i++)
     {
-        ULONG_PTR address = addresses[i];
-        if (!address || !VirtualQueryEx(handle, (void *)address, &memory, sizeof(memory)) ||
-            memory.State != MEM_COMMIT || (memory.Protect & (PAGE_GUARD | PAGE_NOACCESS)) ||
-            !(memory.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)) ||
-            !SymGetModuleBase64(handle, address)) continue;
+        if (!executable_module_address(handle, addresses[i])) continue;
         if (count++) putchar(',');
         printf("{\"stack_offset\":%u,\"frame\":", (unsigned)(i * sizeof(addresses[0])));
-        frame(handle, address);
+        frame(handle, addresses[i]);
         putchar('}');
     }
-done:
     printf("],\"stack_candidates_scope\":\"executable module addresses in at most 128 stack words; not unwound frames\"");
+}
+
+static void null_stack_popped(HANDLE handle, DWORD64 sp)
+{
+    ULONG_PTR addresses[128];
+    MEMORY_BASIC_INFORMATION memory;
+    SIZE_T copied = 0, size;
+    unsigned i, words, count = 0;
+
+    if (VirtualQueryEx(handle, (void *)(ULONG_PTR)(sp - 1), &memory, sizeof(memory)) &&
+        memory.State == MEM_COMMIT && !(memory.Protect & (PAGE_GUARD | PAGE_NOACCESS)))
+    {
+        size = sp - (ULONG_PTR)memory.BaseAddress;
+        if (size > sizeof(addresses)) size = sizeof(addresses);
+        if (!ReadProcessMemory(handle, (void *)(ULONG_PTR)(sp - size), addresses, size, &copied)) copied = 0;
+    }
+    words = copied / sizeof(addresses[0]);
+    if (words) printf(",\"stack_popped_word_zero\":%s", addresses[words - 1] ? "false" : "true");
+    printf(",\"stack_popped_candidates\":[");
+    for (i = 1; i <= words && count < 16; i++)
+    {
+        if (!executable_module_address(handle, addresses[words - i])) continue;
+        if (count++) putchar(',');
+        printf("{\"stack_offset\":-%u,\"frame\":", (unsigned)(i * sizeof(addresses[0])));
+        frame(handle, addresses[words - i]);
+        putchar('}');
+    }
+    printf("],\"stack_popped_candidates_scope\":\"executable module addresses in at most 128 words below the stack pointer; not unwound frames\"");
 }
 
 static void snapshot(DWORD pid, DWORD tid)
@@ -413,7 +447,11 @@ static void snapshot(DWORD pid, DWORD tid)
                leaf_return ? "null-call-return+dbghelp" : "dbghelp",
                leaf_return ? "true" : "false", depth == 128 ? "true" : "false");
         if (return_status) { printf(",\"null_call_return_status\":"); string(return_status); }
-        if (return_status && !leaf_return) null_stack_candidates(p->handle, original_sp);
+        if (return_status && !leaf_return)
+        {
+            null_stack_candidates(p->handle, original_sp);
+            null_stack_popped(p->handle, original_sp);
+        }
         end_event();
     }
     event("snapshot_complete", pid, tid); printf(",\"scope\":\"%s\"", tid ? "thread" : "process"); end_event();

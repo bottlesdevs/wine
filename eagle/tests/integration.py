@@ -113,6 +113,12 @@ class Integration(unittest.TestCase):
             self.assertIn('not unwound frames', stacks[1]['stack_candidates_scope'])
             self.assertTrue(all(0 < item['stack_offset'] < 128 * (bits // 8) for item in candidates))
             self.assertTrue(all(item['frame'].get('module') for item in candidates))
+            popped = stacks[1]['stack_popped_candidates']
+            self.assertLessEqual(len(popped), 16)
+            self.assertIsInstance(stacks[1]['stack_popped_word_zero'], bool)
+            self.assertIn('below the stack pointer', stacks[1]['stack_popped_candidates_scope'])
+            self.assertTrue(all(-128 * (bits // 8) <= item['stack_offset'] < 0 for item in popped))
+            self.assertTrue(all(item['frame'].get('module') for item in popped))
             self.assertEqual(stacks[1]['frames'], [{'address': '0x0', 'symbol': None}])
             self.assertEqual(next(item for item in events if item["kind"] == "process_exit")["code"], 0xc0000005)
 
