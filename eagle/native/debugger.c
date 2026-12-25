@@ -11,7 +11,7 @@
 #define MAX_THREADS 1024
 #define MAX_BREAKPOINTS 128
 
-struct process { DWORD id; HANDLE handle; BOOL initial_break, pause_requested, wine_service; char stop_module[260]; };
+struct process { DWORD id, unix_pid; HANDLE handle; BOOL initial_break, pause_requested, wine_service; char stop_module[260]; };
 struct thread { DWORD id, pid; HANDLE handle; DWORD64 rearm, original_dr[6]; BOOL stepping, suspended, saved_dr, saved_tf, original_tf; };
 struct breakpoint { DWORD pid; DWORD64 address; BYTE original; BOOL armed, logpoint; char reg[16]; unsigned comparison; DWORD64 value, hits; };
 struct watchpoint { DWORD pid; DWORD64 address; unsigned length, mode; };
@@ -144,6 +144,31 @@ static struct process *process(DWORD pid)
     unsigned i;
     for (i = 0; i < MAX_PROCESSES; i++) if (processes[i].id == pid) return processes + i;
     return NULL;
+}
+
+/* The process is stopped here, so its mapping still exists even if it exits right after this event. */
+static void image_mapping(DWORD unix_pid, DWORD64 base)
+{
+    char name[64], line[8192], *end;
+    BOOL start = TRUE;
+    FILE *maps;
+
+    if (!unix_pid) return;
+    snprintf(name, sizeof(name), "\\\\?\\unix\\proc\\%lu\\maps", unix_pid);
+    if (!(maps = fopen(name, "rb"))) return;
+    while (fgets(line, sizeof(line), maps))
+    {
+        size_t length = strlen(line);
+        BOOL complete = length && line[length - 1] == '\n';
+        if (start && complete && strtoull(line, &end, 16) == base && *end == '-')
+        {
+            line[length - 1] = 0;
+            printf(",\"mapping\":"); string(line);
+            break;
+        }
+        start = complete;
+    }
+    fclose(maps);
 }
 
 static void resume_siblings(DWORD pid)
@@ -902,7 +927,9 @@ int main(int argc, char **argv)
                 CloseHandle(listing);
             }
             if (query) query(info->hProcess, 1101, &unix_pid, sizeof(unix_pid), NULL);
-            event("process_create", debug.dwProcessId, debug.dwThreadId); printf(",\"parent_pid\":%lu,\"unix_pid\":%lu,\"base\":\"0x%llx\",\"path\":", parent, unix_pid, (DWORD64)(uintptr_t)info->lpBaseOfImage); string(path); end_event();
+            event("process_create", debug.dwProcessId, debug.dwThreadId); printf(",\"parent_pid\":%lu,\"unix_pid\":%lu,\"base\":\"0x%llx\",\"path\":", parent, unix_pid, (DWORD64)(uintptr_t)info->lpBaseOfImage); string(path);
+            processes[i].unix_pid = unix_pid;
+            image_mapping(unix_pid, (DWORD64)(uintptr_t)info->lpBaseOfImage); end_event();
             if (info->hFile) CloseHandle(info->hFile);
         }
         else if (debug.dwDebugEventCode == CREATE_THREAD_DEBUG_EVENT) { add_thread(debug.dwProcessId, debug.dwThreadId, debug.u.CreateThread.hThread); event("thread_create", debug.dwProcessId, debug.dwThreadId); end_event(); }
@@ -932,7 +959,8 @@ int main(int argc, char **argv)
                 if (debug.u.LoadDll.hFile) GetFinalPathNameByHandleA(debug.u.LoadDll.hFile, path, sizeof(path), FILE_NAME_NORMALIZED);
                 SymLoadModuleEx(p->handle, debug.u.LoadDll.hFile, *path ? path : NULL, NULL, (DWORD64)(uintptr_t)debug.u.LoadDll.lpBaseOfDll, 0, NULL, 0);
                 event("module_load", debug.dwProcessId, debug.dwThreadId);
-                printf(",\"base\":\"0x%llx\",\"path\":", (DWORD64)(uintptr_t)debug.u.LoadDll.lpBaseOfDll); string(path); end_event();
+                printf(",\"base\":\"0x%llx\",\"path\":", (DWORD64)(uintptr_t)debug.u.LoadDll.lpBaseOfDll); string(path);
+                image_mapping(p->unix_pid, (DWORD64)(uintptr_t)debug.u.LoadDll.lpBaseOfDll); end_event();
                 if (*p->stop_module)
                 {
                     const char *name = strrchr(path, '\\');

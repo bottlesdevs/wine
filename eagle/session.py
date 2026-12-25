@@ -78,29 +78,19 @@ def unix_modules(pid, identities=None):
             skipped += 1
     return modules, skipped
 
-def mapped_image(pid, address):
-    if not isinstance(pid, int) or pid <= 0:
+def mapped_image(mapping):
+    fields = mapping.split(None, 5)
+    if len(fields) < 6 or not fields[5].startswith('/') or fields[5].endswith(' (deleted)'):
         return None
-    address = int(address, 0)
-    with Path(f'/proc/{pid}/maps').open() as file:
-        for count, line in enumerate(file):
-            if count >= 65536:
-                raise ValueError('process mapping inventory exceeds limit')
-            fields = line.rstrip().split(None, 5)
-            if len(fields) < 6 or not fields[5].startswith('/') or fields[5].endswith(' (deleted)'):
-                continue
-            region, permissions, offset, device, inode, name = fields
-            if int(region.split('-')[0], 16) != address or int(offset, 16):
-                continue
-            image = Path(name)
-            stat = image.stat()
-            # A mapping device ID can differ from stat for the same file.
-            if stat.st_ino != int(inode):
-                continue
-            with image.open('rb') as mapped:
-                if mapped.read(2) == b'MZ':
-                    return image
-    return None
+    region, permissions, offset, device, inode, name = fields
+    if int(offset, 16):
+        return None
+    image = Path(name)
+    # A mapping device ID can differ from stat for the same file.
+    if image.stat().st_ino != int(inode):
+        return None
+    with image.open('rb') as mapped:
+        return image if mapped.read(2) == b'MZ' else None
 
 def identity(path):
     path = Path(path).resolve(strict=True)
@@ -462,7 +452,6 @@ def capture(wine, prefix, root, target=None, arguments=(), pid=None, interactive
     verified_images = {}
     module_identities = {}
     resolved_frames = {}
-    unix_pids = {}
     loaded_images = {}
     def module_key(pid, name):
         return pid, re.sub(r'[\\/]+', '/', name.lstrip('\\?')).casefold()
@@ -564,7 +553,6 @@ def capture(wine, prefix, root, target=None, arguments=(), pid=None, interactive
                         if event['kind'] == 'error':
                             manifest['debugger_errors'] = manifest.get('debugger_errors', 0) + 1
                         if event['kind'] == 'process_create' and event.get('unix_pid'):
-                            unix_pids[event['pid']] = event['unix_pid']
                             try:
                                 modules, skipped = unix_modules(event['unix_pid'], module_identities)
                                 manifest['unix_modules'].update(modules)
@@ -606,7 +594,7 @@ def capture(wine, prefix, root, target=None, arguments=(), pid=None, interactive
                             prefix_image = host_path(event.get("path", ""), prefix)
                             image = None
                             try:
-                                image = mapped_image(unix_pids.get(event['pid']), event.get('base', '0x0'))
+                                image = mapped_image(event.pop('mapping', ''))
                             except (ValueError, OSError):
                                 pass
                             origin = 'process mapping' if image else 'prefix file; runtime unverified'
@@ -669,7 +657,6 @@ def capture(wine, prefix, root, target=None, arguments=(), pid=None, interactive
                         if event['kind'] == 'module_unload':
                             loaded_images = {key: value for key, value in loaded_images.items() if key[0] != event['pid'] or value['base'] != event['base']}
                         elif event['kind'] == 'process_exit':
-                            unix_pids.pop(event['pid'], None)
                             loaded_images = {key: value for key, value in loaded_images.items() if key[0] != event['pid']}
                         if not history.write(event) and profile != 'trace':
                             continue

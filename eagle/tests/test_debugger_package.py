@@ -61,12 +61,16 @@ class DebuggerPackageTests(unittest.TestCase):
             image.write_bytes((PACKAGE / 'lib/wine/x86_64-windows/kernelbase.dll').read_bytes())
             with image.open('rb') as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_COPY) as mapping:
                 address = ctypes.addressof(ctypes.c_char.from_buffer(mapping))
-                self.assertEqual(mapped_image(os.getpid(), hex(address)), image)
-                self.assertIsNone(mapped_image(os.getpid(), hex(address + 4096)))
-                self.assertIsNone(mapped_image(0, hex(address)))
+                line = next(line for line in Path('/proc/self/maps').read_text().splitlines()
+                            if int(line.split('-')[0], 16) == address)
+                fields = line.split(None, 5)
+                self.assertEqual(mapped_image(line), image)
+                self.assertIsNone(mapped_image(''))
+                self.assertIsNone(mapped_image(' '.join(fields[:2] + ['00001000'] + fields[3:])))
+                self.assertIsNone(mapped_image(line + ' (deleted)'))
                 image.unlink()
                 image.write_bytes(b'MZreplacement')
-                self.assertIsNone(mapped_image(os.getpid(), hex(address)))
+                self.assertIsNone(mapped_image(line))
 
     def test_exited_collector_with_inherited_output_is_bounded(self):
         with tempfile.TemporaryDirectory(dir=os.environ['EAGLE_TEST_ROOT']) as directory:

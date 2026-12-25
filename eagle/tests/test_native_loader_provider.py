@@ -28,8 +28,9 @@ class NativeLoaderProvider(unittest.TestCase):
         self.assertEqual(manifest['dropped_events'], 0)
         architecture = 'x86_64' if BITS == 64 else 'i386'
         expected = hashlib.sha256((CANDIDATE / f'lib/wine/{architecture}-windows/ntdll.dll').read_bytes()).hexdigest()
-        self.assertTrue(any(event['kind'] == 'module_load' and event.get('path', '').lower().endswith('ntdll.dll')
-                            and event.get('identity', {}).get('sha256') == expected for event in events))
+        modules = [event for event in events if event['kind'] == 'module_load' and event.get('path', '').lower().endswith('ntdll.dll')]
+        self.assertTrue(any(event.get('identity', {}).get('sha256') == expected
+                            and event['identity_origin'] == 'process mapping' for event in modules), modules)
         return events, output.read_text()
 
     def paired(self, mode):
