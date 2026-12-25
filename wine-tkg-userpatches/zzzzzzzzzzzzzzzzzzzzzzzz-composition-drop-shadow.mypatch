@@ -1,0 +1,982 @@
+--- a/dlls/windows.ui/composition.c
++++ b/dlls/windows.ui/composition.c
+@@ -26,6 +26,7 @@
+ #include "corerror.h"
+ #include "dcomp.h"
+ #include "d2d1_1.h"
++#include "d2d1effects.h"
+ #include "d3d11.h"
+ #include "dxgi.h"
+ #include "dxgi1_2.h"
+@@ -1582,6 +1583,8 @@ static HRESULT visual_apply_implicit_animation(struct sprite_visual *impl,const
+ struct sprite_visual
+ {
+     ISpriteVisual ISpriteVisual_iface;
++    ISpriteVisual2 ISpriteVisual2_iface;
++    ICompositionShadow *shadow;
+     IShapeVisual IShapeVisual_iface;
+     IVector_CompositionShape *shapes;
+     ICompositionViewBox *view_box;
+@@ -1675,6 +1678,9 @@ static HRESULT WINAPI sprite_visual_QueryInterface( ISpriteVisual *iface, REFIID
+     else if (IsEqualGUID(iid, &IID_ISpriteVisual) && !impl_from_ISpriteVisual(iface)->is_redirect &&
+             !impl_from_ISpriteVisual(iface)->is_shape)
+         *out = iface;
++    else if (IsEqualGUID( iid, &IID_ISpriteVisual2 ) && !impl_from_ISpriteVisual( iface )->is_redirect &&
++            !impl_from_ISpriteVisual( iface )->is_shape)
++        *out = &impl_from_ISpriteVisual( iface )->ISpriteVisual2_iface;
+     else if (IsEqualGUID(iid,&composition_object2_iid))
+         *out = &impl_from_ISpriteVisual(iface)->object2_iface;
+     else if (IsEqualGUID( iid, &IID_IVisual ))
+@@ -1740,6 +1746,7 @@ static ULONG WINAPI sprite_visual_Release( ISpriteVisual *iface )
+         WindowsDeleteString(impl->comment);
+         if (impl->implicit_animations) IInspectable_Release(impl->implicit_animations);
+         if (impl->source) IVisual_Release(impl->source);
++        if (impl->shadow) ICompositionShadow_Release( impl->shadow );
+         if (impl->shapes) IVector_CompositionShape_Release( impl->shapes );
+         if (impl->view_box) ICompositionViewBox_Release( impl->view_box );
+         if (impl->children) IVisualCollection_Release( impl->children );
+@@ -1753,10 +1760,11 @@ static ULONG WINAPI sprite_visual_Release( ISpriteVisual *iface )
+ 
+ static HRESULT WINAPI sprite_visual_GetIids( ISpriteVisual *iface, ULONG *count, IID **iids )
+ {
++    struct sprite_visual *impl = impl_from_ISpriteVisual( iface );
+     IID *values;
+ 
+     if (!count || !iids) return E_POINTER;
+-    if (!(values = CoTaskMemAlloc( 6 * sizeof(*values) ))) return E_OUTOFMEMORY;
++    if (!(values = CoTaskMemAlloc( 7 * sizeof(*values) ))) return E_OUTOFMEMORY;
+     values[0] = impl_from_ISpriteVisual(iface)->is_shape ? IID_IShapeVisual :
+             impl_from_ISpriteVisual(iface)->is_redirect ? redirect_visual_iid : IID_ISpriteVisual;
+     values[1] = IID_IVisual;
+@@ -1765,6 +1773,7 @@ static HRESULT WINAPI sprite_visual_GetIids( ISpriteVisual *iface, ULONG *count,
+     values[4] = IID_ICompositionObject;
+     values[5] = composition_object2_iid;
+     *count = 6;
++    if (!impl->is_shape && !impl->is_redirect) values[(*count)++] = IID_ISpriteVisual2;
+     *iids = values;
+     return S_OK;
+ }
+@@ -7603,6 +7612,8 @@ static const IShapeVisualVtbl shape_visual_vtbl =
+     shape_visual_put_ViewBox,
+ };
+ 
++static const ISpriteVisual2Vtbl sprite_visual2_vtbl;
++
+ static HRESULT WINAPI compositor_CreateSpriteVisual( ICompositor *iface, ISpriteVisual **result )
+ {
+     struct sprite_visual *impl;
+@@ -7613,6 +7624,7 @@ static HRESULT WINAPI compositor_CreateSpriteVisual( ICompositor *iface, ISprite
+     *result = NULL;
+     if (!(impl = calloc( 1, sizeof(*impl) ))) return E_OUTOFMEMORY;
+     impl->ISpriteVisual_iface.lpVtbl = &sprite_visual_vtbl;
++    impl->ISpriteVisual2_iface.lpVtbl = &sprite_visual2_vtbl;
+     impl->IVisual_iface.lpVtbl = &visual_vtbl;
+     impl->redirect_iface.lpVtbl = &redirect_visual_vtbl;
+     impl->object2_iface.lpVtbl = &visual_object2_vtbl;
+@@ -8651,7 +8663,595 @@ static HRESULT WINAPI compositor2_CreateAnimationGroup( struct compositor2_iface
+ 
+ DEFINE_COMPOSITOR2_CREATE_METHOD(CreateBackdropBrush)
+ DEFINE_COMPOSITOR2_CREATE_METHOD(CreateDistantLight)
+-DEFINE_COMPOSITOR2_CREATE_METHOD(CreateDropShadow)
++
++enum shadow_binding
++{
++    SHADOW_OFFSET,
++    SHADOW_BLUR_RADIUS,
++    SHADOW_OPACITY,
++    SHADOW_OFFSET_X,
++    SHADOW_OFFSET_Y,
++    SHADOW_OFFSET_Z,
++    SHADOW_BINDING_COUNT
++};
++
++struct shadow_state
++{
++    FLOAT blur_radius;
++    FLOAT opacity;
++    struct Vector3 offset;
++    struct Color color;
++    enum CompositionDropShadowSourcePolicy source_policy;
++};
++
++struct drop_shadow
++{
++    IDropShadow IDropShadow_iface;
++    IDropShadow2 IDropShadow2_iface;
++    ICompositionShadow ICompositionShadow_iface;
++    ICompositionObject ICompositionObject_iface;
++    IClosable IClosable_iface;
++    struct collection_object2_state object2;
++    BOOL closed;
++    LONG ref;
++    CRITICAL_SECTION cs;
++    ICompositor *compositor;
++    ICompositionPropertySet *properties;
++    ICompositionBrush *mask;
++    IExpressionAnimation *bindings[SHADOW_BINDING_COUNT];
++    struct shadow_state state;
++};
++
++static const struct
++{
++    const WCHAR *name;
++    SIZE_T offset;
++}
++shadow_properties[SHADOW_BINDING_COUNT] =
++{
++    {L"Offset", offsetof(struct shadow_state, offset)},
++    {L"BlurRadius", offsetof(struct shadow_state, blur_radius)},
++    {L"Opacity", offsetof(struct shadow_state, opacity)},
++    {L"Offset.X", offsetof(struct shadow_state, offset.X)},
++    {L"Offset.Y", offsetof(struct shadow_state, offset.Y)},
++    {L"Offset.Z", offsetof(struct shadow_state, offset.Z)},
++};
++
++static inline struct drop_shadow *impl_from_IDropShadow( IDropShadow *iface )
++{
++    return CONTAINING_RECORD( iface, struct drop_shadow, IDropShadow_iface );
++}
++
++static HRESULT WINAPI drop_shadow_QueryInterface( IDropShadow *iface, REFIID iid, void **out )
++{
++    struct drop_shadow *impl = impl_from_IDropShadow( iface );
++
++    TRACE( "iface %p, iid %s, out %p.\n", iface, debugstr_guid( iid ), out );
++    if (!out) return E_POINTER;
++    *out = NULL;
++    if (IsEqualGUID( iid, &IID_IUnknown ) || IsEqualGUID( iid, &IID_IInspectable ) ||
++            IsEqualGUID( iid, &IID_IAgileObject ) || IsEqualGUID( iid, &IID_IDropShadow ))
++        *out = &impl->IDropShadow_iface;
++    else if (IsEqualGUID( iid, &IID_IDropShadow2 )) *out = &impl->IDropShadow2_iface;
++    else if (IsEqualGUID( iid, &IID_ICompositionShadow )) *out = &impl->ICompositionShadow_iface;
++    else if (IsEqualGUID( iid, &IID_ICompositionObject )) *out = &impl->ICompositionObject_iface;
++    else if (IsEqualGUID( iid, &IID_IClosable )) *out = &impl->IClosable_iface;
++    else if (IsEqualGUID( iid, &composition_object2_iid )) *out = &impl->object2.iface;
++    else
++    {
++        FIXME( "%s not implemented, returning E_NOINTERFACE.\n", debugstr_guid( iid ) );
++        return E_NOINTERFACE;
++    }
++    InterlockedIncrement( &impl->ref );
++    return S_OK;
++}
++
++static ULONG WINAPI drop_shadow_AddRef( IDropShadow *iface )
++{
++    return InterlockedIncrement( &impl_from_IDropShadow( iface )->ref );
++}
++
++static void drop_shadow_close( struct drop_shadow *impl )
++{
++    IExpressionAnimation *bindings[SHADOW_BINDING_COUNT];
++    ICompositionPropertySet *properties;
++    ICompositor *compositor;
++    ICompositionBrush *mask;
++    IInspectable *implicit_animations;
++    HSTRING comment;
++    UINT i;
++
++    EnterCriticalSection( &impl->cs );
++    impl->closed = TRUE;
++    memcpy( bindings, impl->bindings, sizeof(bindings) );
++    memset( impl->bindings, 0, sizeof(impl->bindings) );
++    comment = impl->object2.comment;
++    implicit_animations = impl->object2.implicit_animations;
++    properties = impl->properties;
++    compositor = impl->compositor;
++    mask = impl->mask;
++    impl->object2.comment = NULL;
++    impl->object2.implicit_animations = NULL;
++    impl->properties = NULL;
++    impl->compositor = NULL;
++    impl->mask = NULL;
++    LeaveCriticalSection( &impl->cs );
++    for (i = 0; i < ARRAY_SIZE(bindings); ++i)
++        if (bindings[i]) IExpressionAnimation_Release( bindings[i] );
++    collection_object2_release_state( comment, implicit_animations );
++    if (mask) ICompositionBrush_Release( mask );
++    if (properties) ICompositionPropertySet_Release( properties );
++    if (compositor) ICompositor_Release( compositor );
++}
++
++static ULONG WINAPI drop_shadow_Release( IDropShadow *iface )
++{
++    struct drop_shadow *impl = impl_from_IDropShadow( iface );
++    ULONG ref = InterlockedDecrement( &impl->ref );
++
++    if (!ref)
++    {
++        drop_shadow_close( impl );
++        DeleteCriticalSection( &impl->cs );
++        free( impl );
++    }
++    return ref;
++}
++
++static HRESULT WINAPI drop_shadow_GetIids( IDropShadow *iface, ULONG *count, IID **iids )
++{
++    IID *values;
++
++    if (!count || !iids) return E_POINTER;
++    *count = 0;
++    *iids = NULL;
++    if (!(values = CoTaskMemAlloc( 6 * sizeof(*values) ))) return E_OUTOFMEMORY;
++    values[0] = IID_IDropShadow;
++    values[1] = IID_IDropShadow2;
++    values[2] = IID_ICompositionShadow;
++    values[3] = IID_ICompositionObject;
++    values[4] = composition_object2_iid;
++    values[5] = IID_IClosable;
++    *count = 6;
++    *iids = values;
++    return S_OK;
++}
++
++static HRESULT WINAPI drop_shadow_GetRuntimeClassName( IDropShadow *iface, HSTRING *name )
++{
++    if (!name) return E_POINTER;
++    return WindowsCreateString( RuntimeClass_Windows_UI_Composition_DropShadow,
++            ARRAY_SIZE(RuntimeClass_Windows_UI_Composition_DropShadow) - 1, name );
++}
++
++static HRESULT WINAPI drop_shadow_GetTrustLevel( IDropShadow *iface, TrustLevel *level )
++{
++    if (!level) return E_POINTER;
++    *level = BaseTrust;
++    return S_OK;
++}
++
++/* Setting a property stops the animations that drive it. */
++static HRESULT drop_shadow_set( struct drop_shadow *impl, UINT mask, void *field, const void *value, SIZE_T size )
++{
++    IExpressionAnimation *bindings[SHADOW_BINDING_COUNT] = {0};
++    ICompositor *compositor;
++    UINT i;
++
++    EnterCriticalSection( &impl->cs );
++    if (impl->closed)
++    {
++        LeaveCriticalSection( &impl->cs );
++        return RO_E_CLOSED;
++    }
++    memcpy( field, value, size );
++    for (i = 0; i < ARRAY_SIZE(bindings); ++i)
++    {
++        if (!(mask & (1u << i))) continue;
++        bindings[i] = impl->bindings[i];
++        impl->bindings[i] = NULL;
++    }
++    compositor = impl->compositor;
++    ICompositor_AddRef( compositor );
++    LeaveCriticalSection( &impl->cs );
++    for (i = 0; i < ARRAY_SIZE(bindings); ++i)
++        if (bindings[i]) IExpressionAnimation_Release( bindings[i] );
++    compositor_notify_commit_needed( impl_from_ICompositor( compositor ) );
++    ICompositor_Release( compositor );
++    return S_OK;
++}
++
++static HRESULT drop_shadow_get( struct drop_shadow *impl, const void *field, void *value, SIZE_T size )
++{
++    HRESULT hr = S_OK;
++
++    if (!value) return E_POINTER;
++    EnterCriticalSection( &impl->cs );
++    if (impl->closed) hr = RO_E_CLOSED;
++    else memcpy( value, field, size );
++    LeaveCriticalSection( &impl->cs );
++    return hr;
++}
++
++#define SHADOW_OFFSET_MASK ((1u << SHADOW_OFFSET) | (1u << SHADOW_OFFSET_X) | \
++        (1u << SHADOW_OFFSET_Y) | (1u << SHADOW_OFFSET_Z))
++
++#define DROP_SHADOW_PROPERTY(pfx, iface_type, from, name, type, field, mask) \
++    static HRESULT WINAPI pfx##_get_##name( iface_type *iface, type *value ) \
++    { \
++        struct drop_shadow *impl = from( iface ); \
++        return drop_shadow_get( impl, &impl->state.field, value, sizeof(*value) ); \
++    } \
++    static HRESULT WINAPI pfx##_put_##name( iface_type *iface, type value ) \
++    { \
++        struct drop_shadow *impl = from( iface ); \
++        return drop_shadow_set( impl, mask, &impl->state.field, &value, sizeof(value) ); \
++    }
++
++DROP_SHADOW_PROPERTY( drop_shadow, IDropShadow, impl_from_IDropShadow, BlurRadius, FLOAT, blur_radius,
++        1u << SHADOW_BLUR_RADIUS )
++DROP_SHADOW_PROPERTY( drop_shadow, IDropShadow, impl_from_IDropShadow, Color, struct Color, color, 0 )
++DROP_SHADOW_PROPERTY( drop_shadow, IDropShadow, impl_from_IDropShadow, Offset, struct Vector3, offset,
++        SHADOW_OFFSET_MASK )
++DROP_SHADOW_PROPERTY( drop_shadow, IDropShadow, impl_from_IDropShadow, Opacity, FLOAT, opacity,
++        1u << SHADOW_OPACITY )
++
++static HRESULT WINAPI drop_shadow_get_Mask( IDropShadow *iface, ICompositionBrush **value )
++{
++    struct drop_shadow *impl = impl_from_IDropShadow( iface );
++    HRESULT hr;
++
++    if (!value) return E_POINTER;
++    *value = NULL;
++    EnterCriticalSection( &impl->cs );
++    hr = drop_shadow_get( impl, &impl->mask, value, sizeof(*value) );
++    if (SUCCEEDED(hr) && *value) ICompositionBrush_AddRef( *value );
++    LeaveCriticalSection( &impl->cs );
++    return hr;
++}
++
++static HRESULT WINAPI drop_shadow_put_Mask( IDropShadow *iface, ICompositionBrush *value )
++{
++    struct drop_shadow *impl = impl_from_IDropShadow( iface );
++    ICompositionBrush *previous;
++    ICompositor *compositor;
++
++    EnterCriticalSection( &impl->cs );
++    if (impl->closed)
++    {
++        LeaveCriticalSection( &impl->cs );
++        return RO_E_CLOSED;
++    }
++    if (value) ICompositionBrush_AddRef( value );
++    previous = impl->mask;
++    impl->mask = value;
++    compositor = impl->compositor;
++    ICompositor_AddRef( compositor );
++    LeaveCriticalSection( &impl->cs );
++    if (previous) ICompositionBrush_Release( previous );
++    compositor_notify_commit_needed( impl_from_ICompositor( compositor ) );
++    ICompositor_Release( compositor );
++    return S_OK;
++}
++
++static const IDropShadowVtbl drop_shadow_vtbl =
++{
++    drop_shadow_QueryInterface,
++    drop_shadow_AddRef,
++    drop_shadow_Release,
++    drop_shadow_GetIids,
++    drop_shadow_GetRuntimeClassName,
++    drop_shadow_GetTrustLevel,
++    drop_shadow_get_BlurRadius,
++    drop_shadow_put_BlurRadius,
++    drop_shadow_get_Color,
++    drop_shadow_put_Color,
++    drop_shadow_get_Mask,
++    drop_shadow_put_Mask,
++    drop_shadow_get_Offset,
++    drop_shadow_put_Offset,
++    drop_shadow_get_Opacity,
++    drop_shadow_put_Opacity,
++};
++
++DEFINE_IINSPECTABLE( drop_shadow2, IDropShadow2, struct drop_shadow, IDropShadow_iface )
++DROP_SHADOW_PROPERTY( drop_shadow2, IDropShadow2, impl_from_IDropShadow2, SourcePolicy,
++        enum CompositionDropShadowSourcePolicy, source_policy, 0 )
++
++static const IDropShadow2Vtbl drop_shadow2_vtbl =
++{
++    drop_shadow2_QueryInterface,
++    drop_shadow2_AddRef,
++    drop_shadow2_Release,
++    drop_shadow2_GetIids,
++    drop_shadow2_GetRuntimeClassName,
++    drop_shadow2_GetTrustLevel,
++    drop_shadow2_get_SourcePolicy,
++    drop_shadow2_put_SourcePolicy,
++};
++
++DEFINE_IINSPECTABLE( composition_shadow, ICompositionShadow, struct drop_shadow, IDropShadow_iface )
++
++static const ICompositionShadowVtbl composition_shadow_vtbl =
++{
++    composition_shadow_QueryInterface,
++    composition_shadow_AddRef,
++    composition_shadow_Release,
++    composition_shadow_GetIids,
++    composition_shadow_GetRuntimeClassName,
++    composition_shadow_GetTrustLevel,
++};
++
++DEFINE_IINSPECTABLE_( drop_shadow_object, ICompositionObject, struct drop_shadow,
++        drop_shadow_from_ICompositionObject, ICompositionObject_iface, &impl->IDropShadow_iface )
++
++static HRESULT WINAPI drop_shadow_object_get_Compositor( ICompositionObject *iface, ICompositor **value )
++{
++    struct drop_shadow *impl = drop_shadow_from_ICompositionObject( iface );
++    HRESULT hr;
++
++    if (!value) return E_POINTER;
++    *value = NULL;
++    EnterCriticalSection( &impl->cs );
++    hr = drop_shadow_get( impl, &impl->compositor, value, sizeof(*value) );
++    if (SUCCEEDED(hr)) ICompositor_AddRef( *value );
++    LeaveCriticalSection( &impl->cs );
++    return hr;
++}
++
++static HRESULT WINAPI drop_shadow_object_get_Dispatcher( ICompositionObject *iface, ICoreDispatcher **value )
++{
++    ICoreDispatcher *dispatcher = NULL;
++
++    if (!value) return E_POINTER;
++    *value = NULL;
++    return drop_shadow_get( drop_shadow_from_ICompositionObject( iface ), &dispatcher, value, sizeof(*value) );
++}
++
++static HRESULT WINAPI drop_shadow_object_get_Properties( ICompositionObject *iface,
++        ICompositionPropertySet **value )
++{
++    struct drop_shadow *impl = drop_shadow_from_ICompositionObject( iface );
++    HRESULT hr;
++
++    if (!value) return E_POINTER;
++    *value = NULL;
++    EnterCriticalSection( &impl->cs );
++    hr = drop_shadow_get( impl, &impl->properties, value, sizeof(*value) );
++    if (SUCCEEDED(hr)) ICompositionPropertySet_AddRef( *value );
++    LeaveCriticalSection( &impl->cs );
++    return hr;
++}
++
++static UINT drop_shadow_find_property( HSTRING name )
++{
++    const WCHAR *property = WindowsGetStringRawBuffer( name, NULL );
++    UINT i;
++
++    for (i = 0; i < ARRAY_SIZE(shadow_properties); ++i)
++        if (!wcscmp( property, shadow_properties[i].name )) break;
++    return i;
++}
++
++static HRESULT WINAPI drop_shadow_object_StartAnimation( ICompositionObject *iface, HSTRING name,
++        ICompositionAnimation *animation )
++{
++    struct drop_shadow *impl = drop_shadow_from_ICompositionObject( iface );
++    IExpressionAnimation *expression, *copy, *previous;
++    struct Vector3 vector;
++    void *field;
++    FLOAT value;
++    UINT index;
++    HRESULT hr;
++
++    TRACE( "iface %p, name %s, animation %p.\n", iface, debugstr_hstring( name ), animation );
++    if (!name || !animation) return E_INVALIDARG;
++    if ((index = drop_shadow_find_property( name )) == ARRAY_SIZE(shadow_properties))
++    {
++        FIXME( "property %s not implemented.\n", debugstr_hstring( name ) );
++        return E_INVALIDARG;
++    }
++    if (SUCCEEDED(ICompositionAnimation_QueryInterface( animation, &IID_IExpressionAnimation, (void **)&expression )))
++    {
++        hr = expression_animation_clone( expression, &copy );
++        IExpressionAnimation_Release( expression );
++        if (FAILED(hr)) return hr;
++        EnterCriticalSection( &impl->cs );
++        if (impl->closed)
++        {
++            LeaveCriticalSection( &impl->cs );
++            IExpressionAnimation_Release( copy );
++            return RO_E_CLOSED;
++        }
++        previous = impl->bindings[index];
++        impl->bindings[index] = copy;
++        LeaveCriticalSection( &impl->cs );
++        if (previous) IExpressionAnimation_Release( previous );
++        return S_OK;
++    }
++    field = (BYTE *)&impl->state + shadow_properties[index].offset;
++    if (index == SHADOW_OFFSET)
++    {
++        if (FAILED(hr = vector3_key_frame_animation_get_final_value( animation, &vector ))) return hr;
++        return drop_shadow_set( impl, SHADOW_OFFSET_MASK, field, &vector, sizeof(vector) );
++    }
++    if (FAILED(hr = scalar_key_frame_animation_get_final_value( animation, &value ))) return hr;
++    return drop_shadow_set( impl, 1u << index, field, &value, sizeof(value) );
++}
++
++static HRESULT WINAPI drop_shadow_object_StopAnimation( ICompositionObject *iface, HSTRING name )
++{
++    struct drop_shadow *impl = drop_shadow_from_ICompositionObject( iface );
++    IExpressionAnimation *previous = NULL;
++    HRESULT hr = S_OK;
++    UINT index;
++
++    TRACE( "iface %p, name %s.\n", iface, debugstr_hstring( name ) );
++    if (!name) return E_INVALIDARG;
++    index = drop_shadow_find_property( name );
++    EnterCriticalSection( &impl->cs );
++    if (impl->closed) hr = RO_E_CLOSED;
++    else if (index < ARRAY_SIZE(shadow_properties))
++    {
++        previous = impl->bindings[index];
++        impl->bindings[index] = NULL;
++    }
++    LeaveCriticalSection( &impl->cs );
++    if (previous) IExpressionAnimation_Release( previous );
++    return hr;
++}
++
++static const ICompositionObjectVtbl drop_shadow_object_vtbl =
++{
++    drop_shadow_object_QueryInterface,
++    drop_shadow_object_AddRef,
++    drop_shadow_object_Release,
++    drop_shadow_object_GetIids,
++    drop_shadow_object_GetRuntimeClassName,
++    drop_shadow_object_GetTrustLevel,
++    drop_shadow_object_get_Compositor,
++    drop_shadow_object_get_Dispatcher,
++    drop_shadow_object_get_Properties,
++    drop_shadow_object_StartAnimation,
++    drop_shadow_object_StopAnimation,
++};
++
++DEFINE_IINSPECTABLE_( drop_shadow_closable, IClosable, struct drop_shadow,
++        drop_shadow_from_IClosable, IClosable_iface, &impl->IDropShadow_iface )
++
++static HRESULT WINAPI drop_shadow_closable_Close( IClosable *iface )
++{
++    drop_shadow_close( drop_shadow_from_IClosable( iface ) );
++    return S_OK;
++}
++
++static const IClosableVtbl drop_shadow_closable_vtbl =
++{
++    drop_shadow_closable_QueryInterface,
++    drop_shadow_closable_AddRef,
++    drop_shadow_closable_Release,
++    drop_shadow_closable_GetIids,
++    drop_shadow_closable_GetRuntimeClassName,
++    drop_shadow_closable_GetTrustLevel,
++    drop_shadow_closable_Close,
++};
++
++static HRESULT WINAPI compositor2_CreateDropShadow( struct compositor2_iface *iface, IInspectable **value )
++{
++    struct compositor *compositor = impl_from_compositor2( iface );
++    struct drop_shadow *impl;
++    HRESULT hr;
++
++    TRACE( "iface %p, value %p.\n", iface, value );
++    if (!value) return E_POINTER;
++    *value = NULL;
++    if (!(impl = calloc( 1, sizeof(*impl) ))) return E_OUTOFMEMORY;
++    if (FAILED(hr = composition_property_set_create( &compositor->ICompositor_iface, &impl->properties )))
++    {
++        free( impl );
++        return hr;
++    }
++    impl->IDropShadow_iface.lpVtbl = &drop_shadow_vtbl;
++    impl->IDropShadow2_iface.lpVtbl = &drop_shadow2_vtbl;
++    impl->ICompositionShadow_iface.lpVtbl = &composition_shadow_vtbl;
++    impl->ICompositionObject_iface.lpVtbl = &drop_shadow_object_vtbl;
++    impl->IClosable_iface.lpVtbl = &drop_shadow_closable_vtbl;
++    impl->object2.iface.lpVtbl = &collection_object2_vtbl;
++    impl->object2.object = &impl->ICompositionObject_iface;
++    impl->object2.cs = &impl->cs;
++    impl->object2.closed = &impl->closed;
++    impl->compositor = &compositor->ICompositor_iface;
++    ICompositor_AddRef( impl->compositor );
++    impl->state.blur_radius = 9.0f;
++    impl->state.opacity = 1.0f;
++    impl->state.color.A = 255;
++    impl->ref = 1;
++    InitializeCriticalSection( &impl->cs );
++    *value = (IInspectable *)&impl->IDropShadow_iface;
++    return S_OK;
++}
++
++DEFINE_IINSPECTABLE_( sprite_visual2, ISpriteVisual2, struct sprite_visual, sprite_visual_from_ISpriteVisual2,
++        ISpriteVisual2_iface, &impl->ISpriteVisual_iface )
++
++static HRESULT WINAPI sprite_visual2_get_Shadow( ISpriteVisual2 *iface, ICompositionShadow **value )
++{
++    struct sprite_visual *impl = sprite_visual_from_ISpriteVisual2( iface );
++
++    if (!value) return E_POINTER;
++    EnterCriticalSection( &visual_graph_cs );
++    if ((*value = impl->shadow)) ICompositionShadow_AddRef( *value );
++    LeaveCriticalSection( &visual_graph_cs );
++    return S_OK;
++}
++
++static HRESULT WINAPI sprite_visual2_put_Shadow( ISpriteVisual2 *iface, ICompositionShadow *value )
++{
++    struct sprite_visual *impl = sprite_visual_from_ISpriteVisual2( iface );
++    ICompositionShadow *previous;
++    ICompositor *compositor;
++    HRESULT hr;
++
++    TRACE( "iface %p, value %p.\n", iface, value );
++    if (value)
++    {
++        if (value->lpVtbl != &composition_shadow_vtbl) return E_INVALIDARG;
++        if (FAILED(hr = drop_shadow_object_get_Compositor(
++                &impl_from_ICompositionShadow( value )->ICompositionObject_iface, &compositor ))) return hr;
++        ICompositor_Release( compositor );
++        if (compositor != impl->compositor) return E_INVALIDARG;
++        ICompositionShadow_AddRef( value );
++    }
++    EnterCriticalSection( &visual_graph_cs );
++    previous = impl->shadow;
++    impl->shadow = value;
++    LeaveCriticalSection( &visual_graph_cs );
++    if (previous) ICompositionShadow_Release( previous );
++    compositor_notify_commit_needed( impl_from_ICompositor( impl->compositor ) );
++    return S_OK;
++}
++
++static const ISpriteVisual2Vtbl sprite_visual2_vtbl =
++{
++    sprite_visual2_QueryInterface,
++    sprite_visual2_AddRef,
++    sprite_visual2_Release,
++    sprite_visual2_GetIids,
++    sprite_visual2_GetRuntimeClassName,
++    sprite_visual2_GetTrustLevel,
++    sprite_visual2_get_Shadow,
++    sprite_visual2_put_Shadow,
++};
++
++/* The caller releases the returned mask. */
++/* A closed shadow stays visible without its mask. */
++static void drop_shadow_snapshot( struct drop_shadow *impl, struct shadow_state *state, ICompositionBrush **mask )
++{
++    IExpressionAnimation *bindings[SHADOW_BINDING_COUNT];
++    struct Vector3 vector;
++    FLOAT value;
++    UINT i;
++
++    EnterCriticalSection( &impl->cs );
++    *state = impl->state;
++    if ((*mask = impl->mask)) ICompositionBrush_AddRef( *mask );
++    for (i = 0; i < ARRAY_SIZE(bindings); ++i)
++        if ((bindings[i] = impl->bindings[i])) IExpressionAnimation_AddRef( bindings[i] );
++    LeaveCriticalSection( &impl->cs );
++    for (i = 0; i < ARRAY_SIZE(bindings); ++i)
++    {
++        if (!bindings[i]) continue;
++        if (i == SHADOW_OFFSET)
++        {
++            if (SUCCEEDED(expression_animation_get_vector( bindings[i], &vector ))) state->offset = vector;
++        }
++        else if (SUCCEEDED(expression_animation_evaluate_scalar( bindings[i],
++                &impl->ICompositionObject_iface, &value )))
++            *(FLOAT *)((BYTE *)state + shadow_properties[i].offset) = value;
++        IExpressionAnimation_Release( bindings[i] );
++    }
++}
++
+ static const GUID implicit_pair_iid = {0x3b9a274f,0x891d,0x5208,{0x96,0xbb,0xe3,0xf4,0x0c,0x80,0x9e,0x9b}};
+ static const GUID implicit_iterator_iid = {0x85924e77,0xfc46,0x5a0d,{0xbd,0xaf,0x46,0x3c,0x4f,0x86,0xc1,0x72}};
+ static const GUID implicit_iterable_iid = {0xc739c420,0x64b2,0x53f2,{0x89,0xb9,0x05,0x90,0x6a,0xba,0x7c,0xb0}};
+@@ -11710,6 +12310,82 @@ static HRESULT draw_composition_brush( ID2D1DeviceContext *context, IComposition
+     return S_OK;
+ }
+ 
++/* Render the alpha that casts the shadow, a missing brush casts it with the whole rectangle. */
++static HRESULT render_shadow_source( ID2D1DeviceContext *context, ICompositionBrush *brush,
++        const D2D1_RECT_F *bounds, ID2D1Bitmap **bitmap )
++{
++    D2D1_PIXEL_FORMAT format = {DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED};
++    D2D1_COLOR_F clear = {0.0f, 0.0f, 0.0f, brush ? 0.0f : 1.0f};
++    D2D1_SIZE_F size = {bounds->right - bounds->left, bounds->bottom - bounds->top};
++    ID2D1BitmapRenderTarget *target;
++    ID2D1DeviceContext *output;
++    HRESULT hr, end;
++
++    if (FAILED(hr = ID2D1DeviceContext_CreateCompatibleRenderTarget( context, &size, NULL, &format,
++            D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE, &target ))) return hr;
++    if (SUCCEEDED(hr = ID2D1BitmapRenderTarget_QueryInterface( target, &IID_ID2D1DeviceContext, (void **)&output )))
++    {
++        ID2D1DeviceContext_BeginDraw( output );
++        ID2D1DeviceContext_Clear( output, &clear );
++        if (brush) hr = draw_composition_brush( output, brush, bounds, 1.0f, 0 );
++        end = ID2D1DeviceContext_EndDraw( output, NULL, NULL );
++        if (SUCCEEDED(hr)) hr = end;
++        ID2D1DeviceContext_Release( output );
++    }
++    if (SUCCEEDED(hr)) hr = ID2D1BitmapRenderTarget_GetBitmap( target, bitmap );
++    ID2D1BitmapRenderTarget_Release( target );
++    return hr;
++}
++
++static HRESULT draw_shadow( ID2D1DeviceContext *context, struct drop_shadow *shadow,
++        ICompositionBrush *content, const D2D1_RECT_F *bounds, FLOAT opacity )
++{
++    ICompositionBrush *mask, *source;
++    struct shadow_state state;
++    ID2D1SolidColorBrush *solid;
++    ID2D1Effect *effect = NULL;
++    ID2D1Bitmap *bitmap = NULL;
++    D2D1_COLOR_F color;
++    D2D1_POINT_2F offset;
++    D2D1_RECT_F rect;
++    FLOAT deviation;
++    HRESULT hr = S_OK;
++
++    drop_shadow_snapshot( shadow, &state, &mask );
++    source = mask;
++    if (state.source_policy == CompositionDropShadowSourcePolicy_InheritFromVisualContent && !(source = content))
++        goto done;
++    if (!(state.opacity > 0.0f) || !isfinite( state.offset.X ) || !isfinite( state.offset.Y )) goto done;
++    color = (D2D1_COLOR_F){state.color.R / 255.0f, state.color.G / 255.0f, state.color.B / 255.0f,
++            opacity * min( state.opacity, 1.0f ) * state.color.A / 255.0f};
++    deviation = state.blur_radius > 0.0f && isfinite( state.blur_radius ) ? state.blur_radius / 3.0f : 0.0f;
++    if (!source && !deviation)
++    {
++        rect = (D2D1_RECT_F){bounds->left + state.offset.X, bounds->top + state.offset.Y,
++                bounds->right + state.offset.X, bounds->bottom + state.offset.Y};
++        if (FAILED(hr = ID2D1DeviceContext_CreateSolidColorBrush( context, &color, NULL, &solid ))) goto done;
++        ID2D1DeviceContext_FillRectangle( context, &rect, (ID2D1Brush *)solid );
++        ID2D1SolidColorBrush_Release( solid );
++        goto done;
++    }
++    if (FAILED(hr = render_shadow_source( context, source, bounds, &bitmap ))) goto done;
++    if (FAILED(hr = ID2D1DeviceContext_CreateEffect( context, &CLSID_D2D1Shadow, &effect ))) goto done;
++    if (FAILED(hr = ID2D1Effect_SetValue( effect, D2D1_SHADOW_PROP_BLUR_STANDARD_DEVIATION,
++            D2D1_PROPERTY_TYPE_FLOAT, (const BYTE *)&deviation, sizeof(deviation) ))) goto done;
++    if (FAILED(hr = ID2D1Effect_SetValue( effect, D2D1_SHADOW_PROP_COLOR,
++            D2D1_PROPERTY_TYPE_VECTOR4, (const BYTE *)&color, sizeof(color) ))) goto done;
++    ID2D1Effect_SetInput( effect, 0, (ID2D1Image *)bitmap, TRUE );
++    offset = (D2D1_POINT_2F){bounds->left + state.offset.X, bounds->top + state.offset.Y};
++    ID2D1DeviceContext_DrawImage( context, (ID2D1Image *)effect, &offset, NULL,
++            D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER );
++
++done:
++    if (effect) ID2D1Effect_Release( effect );
++    if (bitmap) ID2D1Bitmap_Release( bitmap );
++    if (mask) ICompositionBrush_Release( mask );
++    return hr;
++}
++
+ static HRESULT draw_shape_brush( ID2D1DeviceContext *context, ID2D1Geometry *geometry,
+         ICompositionBrush *brush, FLOAT opacity )
+ {
+@@ -11946,6 +12622,17 @@ static HRESULT draw_composition_visual( ID2D1DeviceContext *context, IVisual *vi
+             IVisual_Release(source);
+         }
+     }
++    if (SUCCEEDED(hr) && bounds.right > bounds.left && bounds.bottom > bounds.top)
++    {
++        ICompositionShadow *shadow;
++
++        sprite_visual2_get_Shadow( &impl->ISpriteVisual2_iface, &shadow );
++        if (shadow)
++        {
++            hr = draw_shadow( context, impl_from_ICompositionShadow( shadow ), impl->brush, &bounds, opacity );
++            ICompositionShadow_Release( shadow );
++        }
++    }
+     if (SUCCEEDED(hr) && impl->brush && bounds.right > bounds.left && bounds.bottom > bounds.top)
+         hr = draw_composition_brush( context, impl->brush, &bounds, opacity, 0 );
+     if (SUCCEEDED(hr) && impl->shapes)
+@@ -12033,6 +12720,7 @@ static struct composition_drawing_surface *find_visual_drawing_surface( IVisual
+     struct sprite_visual *impl;
+     struct visual_collection *children;
+     struct composition_drawing_surface *surface;
++    ICompositionShadow *shadow;
+     UINT i;
+ 
+     if (!visual || depth > 64) return NULL;
+@@ -12045,6 +12733,17 @@ static struct composition_drawing_surface *find_visual_drawing_surface( IVisual
+         if (surface) return surface;
+     }
+     if ((surface = find_brush_drawing_surface( impl->brush, 0 ))) return surface;
++    sprite_visual2_get_Shadow( &impl->ISpriteVisual2_iface, &shadow );
++    if (shadow)
++    {
++        ICompositionBrush *mask;
++
++        drop_shadow_get_Mask( &impl_from_ICompositionShadow( shadow )->IDropShadow_iface, &mask );
++        ICompositionShadow_Release( shadow );
++        surface = find_brush_drawing_surface( mask, 0 );
++        if (mask) ICompositionBrush_Release( mask );
++        if (surface) return surface;
++    }
+     children = impl_from_IVisualCollection( impl->children );
+     for (i = 0; i < children->count; ++i)
+         if ((surface = find_visual_drawing_surface( children->items[i], depth + 1 ))) return surface;
+--- a/include/windows.ui.composition.idl
++++ b/include/windows.ui.composition.idl
+@@ -40,6 +40,7 @@ namespace Windows.UI.Composition {
+     typedef enum CompositionBorderMode CompositionBorderMode;
+     typedef enum CompositionColorSpace CompositionColorSpace;
+     typedef enum CompositionCompositeMode CompositionCompositeMode;
++    typedef enum CompositionDropShadowSourcePolicy CompositionDropShadowSourcePolicy;
+     typedef enum CompositionEffectFactoryLoadStatus CompositionEffectFactoryLoadStatus;
+     typedef enum CompositionGetValueStatus CompositionGetValueStatus;
+     typedef enum CompositionStretch CompositionStretch;
+@@ -93,6 +94,8 @@ namespace Windows.UI.Composition {
+     interface ICompositionPropertySet;
+     interface ICompositionPropertySet2;
+     interface ICompositionScopedBatch;
++    interface ICompositionShadow;
++    interface ICompositionShadowFactory;
+     interface ICompositionSurface;
+     interface ICompositionSurfaceBrush;
+     interface ICompositionSurfaceBrush2;
+@@ -115,6 +118,8 @@ namespace Windows.UI.Composition {
+     interface IContainerVisual;
+     interface IContainerVisualFactory;
+     interface ICubicBezierEasingFunction;
++    interface IDropShadow;
++    interface IDropShadow2;
+     interface IExpressionAnimation;
+     interface IInsetClip;
+     interface ILinearEasingFunction;
+@@ -159,11 +164,13 @@ namespace Windows.UI.Composition {
+     runtimeclass CompositionObject;
+     runtimeclass CompositionPropertySet;
+     runtimeclass CompositionScopedBatch;
++    runtimeclass CompositionShadow;
+     runtimeclass CompositionSurfaceBrush;
+     runtimeclass CompositionTarget;
+     runtimeclass Compositor;
+     runtimeclass ContainerVisual;
+     runtimeclass CubicBezierEasingFunction;
++    runtimeclass DropShadow;
+     runtimeclass ExpressionAnimation;
+     runtimeclass InsetClip;
+     runtimeclass LinearEasingFunction;
+@@ -283,6 +290,15 @@ namespace Windows.UI.Composition {
+         MinBlend          = 3,
+     };
+ 
++    [
++        contract(Windows.Foundation.UniversalApiContract, 5.0)
++    ]
++    enum CompositionDropShadowSourcePolicy
++    {
++        Default                  = 0,
++        InheritFromVisualContent = 1
++    };
++
+     [
+         contract(Windows.Foundation.UniversalApiContract, 2.0)
+     ]
+@@ -816,6 +832,24 @@ namespace Windows.UI.Composition {
+     {
+     }
+ 
++    [
++        contract(Windows.Foundation.UniversalApiContract, 3.0),
++        exclusiveto(Windows.UI.Composition.CompositionShadow),
++        uuid(329e52e2-4335-49cc-b14a-37782d10f0c4)
++    ]
++    interface ICompositionShadow : IInspectable
++    {
++    }
++
++    [
++        contract(Windows.Foundation.UniversalApiContract, 3.0),
++        exclusiveto(Windows.UI.Composition.CompositionShadow),
++        uuid(221f492f-dcba-4b91-999e-1dc217a01530)
++    ]
++    interface ICompositionShadowFactory : IInspectable
++    {
++    }
++
+     [
+         contract(Windows.Foundation.UniversalApiContract, 2.0),
+         exclusiveto(Windows.UI.Composition.CompositionSurfaceBrush),
+@@ -950,6 +984,36 @@ namespace Windows.UI.Composition {
+         [propget] HRESULT ControlPoint2([out, retval] Windows.Foundation.Numerics.Vector2 *value);
+     }
+ 
++    [
++        contract(Windows.Foundation.UniversalApiContract, 3.0),
++        exclusiveto(Windows.UI.Composition.DropShadow),
++        uuid(cb977c07-a154-4851-85e7-a8924c84fad8)
++    ]
++    interface IDropShadow : IInspectable
++    {
++        [propget] HRESULT BlurRadius([out, retval] FLOAT *value);
++        [propput] HRESULT BlurRadius([in] FLOAT value);
++        [propget] HRESULT Color([out, retval] Windows.UI.Color *value);
++        [propput] HRESULT Color([in] Windows.UI.Color value);
++        [propget] HRESULT Mask([out, retval] Windows.UI.Composition.CompositionBrush **value);
++        [propput] HRESULT Mask([in] Windows.UI.Composition.CompositionBrush *value);
++        [propget] HRESULT Offset([out, retval] Windows.Foundation.Numerics.Vector3 *value);
++        [propput] HRESULT Offset([in] Windows.Foundation.Numerics.Vector3 value);
++        [propget] HRESULT Opacity([out, retval] FLOAT *value);
++        [propput] HRESULT Opacity([in] FLOAT value);
++    }
++
++    [
++        contract(Windows.Foundation.UniversalApiContract, 5.0),
++        exclusiveto(Windows.UI.Composition.DropShadow),
++        uuid(6c4218bc-15b9-4c2d-8d4a-0767df11977a)
++    ]
++    interface IDropShadow2 : IInspectable
++    {
++        [propget] HRESULT SourcePolicy([out, retval] Windows.UI.Composition.CompositionDropShadowSourcePolicy *value);
++        [propput] HRESULT SourcePolicy([in] Windows.UI.Composition.CompositionDropShadowSourcePolicy value);
++    }
++
+     [
+         contract(Windows.Foundation.UniversalApiContract, 2.0),
+         exclusiveto(Windows.UI.Composition.ExpressionAnimation),
+@@ -1036,6 +1100,17 @@ namespace Windows.UI.Composition {
+         [propput] HRESULT Brush([in] Windows.UI.Composition.CompositionBrush *value);
+     }
+ 
++    [
++        contract(Windows.Foundation.UniversalApiContract, 3.0),
++        exclusiveto(Windows.UI.Composition.SpriteVisual),
++        uuid(588c9664-997a-4850-91fe-53cb58f81ce9)
++    ]
++    interface ISpriteVisual2 : IInspectable
++    {
++        [propget] HRESULT Shadow([out, retval] Windows.UI.Composition.CompositionShadow **value);
++        [propput] HRESULT Shadow([in] Windows.UI.Composition.CompositionShadow *value);
++    }
++
+     [
+         contract(Windows.Foundation.UniversalApiContract, 2.0),
+         exclusiveto(Windows.UI.Composition.Vector2KeyFrameAnimation),
+@@ -1454,6 +1529,17 @@ namespace Windows.UI.Composition {
+         [default] interface Windows.UI.Composition.ICompositionScopedBatch;
+     }
+ 
++    [
++        composable(Windows.UI.Composition.ICompositionShadowFactory, public, Windows.Foundation.UniversalApiContract, 3.0),
++        contract(Windows.Foundation.UniversalApiContract, 3.0),
++        marshaling_behavior(agile),
++        threading(both)
++    ]
++    runtimeclass CompositionShadow : Windows.UI.Composition.CompositionObject
++    {
++        [default] interface Windows.UI.Composition.ICompositionShadow;
++    }
++
+     [
+         contract(Windows.Foundation.UniversalApiContract, 2.0),
+         marshaling_behavior(agile),
+@@ -1521,6 +1607,17 @@ namespace Windows.UI.Composition {
+         [default] interface Windows.UI.Composition.ICubicBezierEasingFunction;
+     }
+ 
++    [
++        contract(Windows.Foundation.UniversalApiContract, 3.0),
++        marshaling_behavior(agile),
++        threading(both)
++    ]
++    runtimeclass DropShadow : Windows.UI.Composition.CompositionShadow
++    {
++        [default] interface Windows.UI.Composition.IDropShadow;
++        [contract(Windows.Foundation.UniversalApiContract, 5.0)] interface Windows.UI.Composition.IDropShadow2;
++    }
++
+     [
+         contract(Windows.Foundation.UniversalApiContract, 2.0),
+         marshaling_behavior(agile),
+@@ -1589,7 +1686,7 @@ namespace Windows.UI.Composition {
+     runtimeclass SpriteVisual : Windows.UI.Composition.ContainerVisual
+     {
+         [default] interface Windows.UI.Composition.ISpriteVisual;
+-        /* [contract(Windows.Foundation.UniversalApiContract, 3.0)] interface Windows.UI.Composition.ISpriteVisual2; */
++        [contract(Windows.Foundation.UniversalApiContract, 3.0)] interface Windows.UI.Composition.ISpriteVisual2;
+     }
+ 
+     [
