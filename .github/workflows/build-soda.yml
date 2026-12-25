@@ -102,7 +102,6 @@ env:
   PROTON_COMMIT: 'b7a763327f0cb76e9e0bd53dc4de95dee0d4c3b7'
   FEX_COMMIT: '1cc4b93e7a71c883ec021b71359f136394dc1f3c'
   OPENXR_SDK_COMMIT: '8899a91c17ce9618f565f42408b47db1d6e9ccc7'
-  PGO_BASELINE_RUN_ID: '33972726566'
   BUILD_TOOLS_COMMIT: 'fcba104217c6daddddebe69d2dc2e39bc9025848'
   MONADO_VERSION: '21.0.0+git2905.e26a272c1~dfsg1-2build2'
   WINE_MONO_VERSION: '10.4.1'
@@ -2041,6 +2040,16 @@ jobs:
           echo "publish=$publish" >> "$GITHUB_OUTPUT"
           echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
 
+      - name: select PGO baseline
+        id: baseline
+        if: steps.identity.outputs.pgo == 'true'
+        env:
+          BASELINE_RUN_ID: ${{ inputs.baseline_run_id }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -o pipefail
+          bash .github/soda-pgo-baseline.sh "$BASELINE_RUN_ID" | tee -a "$GITHUB_OUTPUT"
+
       - name: setup
         timeout-minutes: 20
         working-directory: /home/runner/work/
@@ -2200,7 +2209,8 @@ jobs:
         if: steps.identity.outputs.pgo == 'true'
         working-directory: /home/runner/work/wine-tkg-git/wine-tkg-git/
         env:
-          BASELINE_RUN_ID: ${{ inputs.baseline_run_id || env.PGO_BASELINE_RUN_ID }}
+          BASELINE_RUN_ID: ${{ steps.baseline.outputs.run_id }}
+          BASELINE_ARTIFACT: ${{ steps.baseline.outputs.artifact }}
           GH_TOKEN: ${{ github.token }}
         run: |
           runner_dir="$(find non-makepkg-builds -mindepth 1 -maxdepth 1 -type d -name 'wine-tkg-*' -print -quit)"
@@ -2209,7 +2219,7 @@ jobs:
           export SODA_RUNNER_DIR="$PWD/$runner_dir"
           mkdir -p /tmp/soda-pgo/training-baseline /tmp/soda-pgo/training-baseline-extracted
           gh run download "$BASELINE_RUN_ID" --repo "$GITHUB_REPOSITORY" \
-            --dir /tmp/soda-pgo/training-baseline
+            --name "$BASELINE_ARTIFACT" --dir /tmp/soda-pgo/training-baseline
           baseline_archive="$(find /tmp/soda-pgo/training-baseline -type f \
             -name 'soda-*-x86_64.tar.xz' -print -quit)"
           test -n "$baseline_archive"
@@ -3507,7 +3517,8 @@ jobs:
         if: steps.identity.outputs.pgo == 'true'
         working-directory: /home/runner/work/wine-tkg-git/wine-tkg-git/
         env:
-          BASELINE_RUN_ID: ${{ inputs.baseline_run_id || env.PGO_BASELINE_RUN_ID }}
+          BASELINE_RUN_ID: ${{ steps.baseline.outputs.run_id }}
+          BASELINE_ARTIFACT: ${{ steps.baseline.outputs.artifact }}
           GH_TOKEN: ${{ github.token }}
         run: |
           test -n "$BASELINE_RUN_ID"
@@ -3515,7 +3526,8 @@ jobs:
           test -n "$pgo_runner"
           pgo_runner="$PWD/$pgo_runner"
           mkdir -p /tmp/soda-pgo/baseline /tmp/soda-pgo/baseline-extracted
-          gh run download "$BASELINE_RUN_ID" --repo "$GITHUB_REPOSITORY" --dir /tmp/soda-pgo/baseline
+          gh run download "$BASELINE_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+            --name "$BASELINE_ARTIFACT" --dir /tmp/soda-pgo/baseline
           baseline_archive="$(find /tmp/soda-pgo/baseline -type f -name 'soda-*-x86_64.tar.xz' -print -quit)"
           test -n "$baseline_archive"
           tar -C /tmp/soda-pgo/baseline-extracted -xJf "$baseline_archive"
