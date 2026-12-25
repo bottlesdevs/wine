@@ -1,0 +1,15 @@
+Keep the registry notification status valid after the caller returns.
+
+--- a/dlls/kernelbase/registry.c
++++ b/dlls/kernelbase/registry.c
+@@ -2752,8 +2752,9 @@
+                                         DWORD fdwNotifyFilter, HANDLE hEvent,
+                                         BOOL fAsync )
+ {
++    /* An asynchronous notification can write the status after this function returns. */
++    static IO_STATUS_BLOCK iosb;
+     NTSTATUS status;
+-    IO_STATUS_BLOCK iosb;
+ 
+     hkey = get_special_root_hkey( hkey );
+     if (!hkey) return ERROR_INVALID_HANDLE;

@@ -1871,6 +1871,19 @@ jobs:
               Write-Warning 'Registry fixture files were not removed'
               $failed = $true
             }
+            $notify = Join-Path $work "notify$bits"
+            $notifySource = Join-Path $env:GITHUB_WORKSPACE '.github/soda-registry-notify.c'
+            @(
+              '@echo off',
+              "call `"$vcvars`" $target",
+              'if errorlevel 1 exit /b %errorlevel%',
+              "cl /nologo /W4 /WX /O2 /TC `"$notifySource`" /Fe:`"$notify.exe`" /Fo:`"$notify.obj`" /link advapi32.lib",
+              'exit /b %errorlevel%'
+            ) | Set-Content -Encoding ascii $script
+            & cmd.exe /d /c $script
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & "$notify.exe" | Tee-Object -FilePath "$notify.log"
+            if ($LASTEXITCODE -ne 0) { $failed = $true }
           }
           if ($failed) { exit 1 }
 
@@ -3745,6 +3758,11 @@ jobs:
             env -u GH_TOKEN -u GITHUB_TOKEN "$runner_dir/bin/wine" "$work/oid$bits.exe" \
               | tr -d '\r' | tee "$work/oid$bits.log"
             grep -Fx 'OID metadata: 31 checks, 0 failures' "$work/oid$bits.log"
+            "$compiler" "$GITHUB_WORKSPACE/.github/soda-registry-notify.c" \
+              -O2 -Wall -Wextra -Werror -ladvapi32 -o "$work/notify$bits.exe"
+            env -u GH_TOKEN -u GITHUB_TOKEN "$runner_dir/bin/wine" "$work/notify$bits.exe" \
+              | tr -d '\r' | tee "$work/notify$bits.log"
+            grep -Fx 'registry-notify:ok' "$work/notify$bits.log"
             "$compiler" "$GITHUB_WORKSPACE/eagle/tests/export.c" \
               -shared -s -O2 -Wall -Wextra -Werror -o "$work/export-fixture$bits.dll"
             "$compiler" "$GITHUB_WORKSPACE/.github/soda-dbghelp-exports.c" \
@@ -3768,6 +3786,8 @@ jobs:
             ${{ env.REGISTRY_WORK }}/wineboot.log
             ${{ env.REGISTRY_WORK }}/oid64.log
             ${{ env.REGISTRY_WORK }}/oid32.log
+            ${{ env.REGISTRY_WORK }}/notify64.log
+            ${{ env.REGISTRY_WORK }}/notify32.log
             ${{ env.REGISTRY_WORK }}/exports64.log
             ${{ env.REGISTRY_WORK }}/exports32.log
           if-no-files-found: error
@@ -4759,6 +4779,11 @@ jobs:
             env -u GH_TOKEN -u GITHUB_TOKEN "$runner_dir/bin/wine" "$work/oid$bits.exe" \
               | tr -d '\r' | tee "$work/oid$bits.log"
             grep -Fx 'OID metadata: 31 checks, 0 failures' "$work/oid$bits.log"
+            "$compiler" "$GITHUB_WORKSPACE/.github/soda-registry-notify.c" \
+              -O2 -Wall -Wextra -Werror -ladvapi32 -o "$work/notify$bits.exe"
+            env -u GH_TOKEN -u GITHUB_TOKEN "$runner_dir/bin/wine" "$work/notify$bits.exe" \
+              | tr -d '\r' | tee "$work/notify$bits.log"
+            grep -Fx 'registry-notify:ok' "$work/notify$bits.log"
             "$compiler" "$GITHUB_WORKSPACE/eagle/tests/export.c" \
               -shared -s -O2 -Wall -Wextra -Werror -o "$work/export-fixture$bits.dll"
             "$compiler" "$GITHUB_WORKSPACE/.github/soda-dbghelp-exports.c" \
@@ -4782,6 +4807,8 @@ jobs:
             ${{ env.REGISTRY_WORK }}/wineboot.log
             ${{ env.REGISTRY_WORK }}/oid64.log
             ${{ env.REGISTRY_WORK }}/oid32.log
+            ${{ env.REGISTRY_WORK }}/notify64.log
+            ${{ env.REGISTRY_WORK }}/notify32.log
             ${{ env.REGISTRY_WORK }}/exports64.log
             ${{ env.REGISTRY_WORK }}/exports32.log
           if-no-files-found: error
