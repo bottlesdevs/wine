@@ -114,7 +114,7 @@ materialize_blob() {
   local expected="$3"
   local actual
 
-  actual="$(curl --fail --location --retry 3 \
+  actual="$(curl --fail --location --retry 8 --retry-all-errors \
     "https://raw.githubusercontent.com/wine-mirror/wine/$commit/$path" | \
     git -C "$source_dir" hash-object -w --stdin)"
   test "$actual" = "$expected"
@@ -139,7 +139,7 @@ materialize_git_blob() {
     headers+=(-H "Authorization: Bearer $GITHUB_TOKEN")
   fi
 
-  actual="$(curl --fail --location --retry 3 \
+  actual="$(curl --fail --location --retry 8 --retry-all-errors \
     "${headers[@]}" \
     "https://api.github.com/repos/wine-mirror/wine/git/blobs/$expected" | \
     git -C "$source_dir" hash-object -w --stdin)"
