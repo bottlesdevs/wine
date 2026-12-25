@@ -885,6 +885,7 @@ jobs:
             cd "$work/source"
             ./tools/make_requests
             ./tools/make_specfiles
+            "$GITHUB_WORKSPACE/.github/fetch-vulkan-registry.sh" .
             ./dlls/winevulkan/make_vulkan
           ) > "$work/build/generated.log" 2>&1
           (cd "$work/source" && autoreconf -f) > "$work/build/autoreconf.log" 2>&1
@@ -2151,7 +2152,7 @@ jobs:
           test "$(git -C /tmp/proton rev-parse HEAD)" = "$PROTON_COMMIT"
           git -C /tmp/proton submodule update --init --depth=1 OpenXR-SDK
           test "$(git -C /tmp/proton/OpenXR-SDK rev-parse HEAD)" = "$OPENXR_SDK_COMMIT"
-          sed -i '/      _source_cleanup/a\      "$GITHUB_WORKSPACE/.github/import-msicu.sh" "${srcdir}/${_winesrcdir}" || exit 1\n      "$GITHUB_WORKSPACE/.github/import-wineopenxr.sh" "${srcdir}/${_winesrcdir}" "/tmp/proton/wineopenxr" || exit 1' non-makepkg-build.sh
+          sed -i '/      _source_cleanup/a\      "$GITHUB_WORKSPACE/.github/import-msicu.sh" "${srcdir}/${_winesrcdir}" || exit 1\n      "$GITHUB_WORKSPACE/.github/fetch-vulkan-registry.sh" "${srcdir}/${_winesrcdir}" || exit 1\n      "$GITHUB_WORKSPACE/.github/import-wineopenxr.sh" "${srcdir}/${_winesrcdir}" "/tmp/proton/wineopenxr" || exit 1' non-makepkg-build.sh
 
       - name: get/set the soda recipe
         working-directory: /home/runner/.config/frogminer/
@@ -2314,7 +2315,7 @@ jobs:
           sed -i "s|^_bleeding_tag=.*|_bleeding_tag=\"$VALVE_WINE_TAG\"|" wine-tkg-profiles/wine-tkg-valve-exp-bleeding.cfg
           sed -i '/^ubuntu_pkgs_64=/ s/libgstreamer-plugins-base1.0-dev/libgstreamer-plugins-base1.0-dev:amd64/' wine-tkg-scripts/deps
           cp "$GITHUB_WORKSPACE"/wine-tkg-userpatches/*.mypatch wine-tkg-userpatches/
-          sed -i '/      _source_cleanup/a\      "$GITHUB_WORKSPACE/.github/import-msicu.sh" "${srcdir}/${_winesrcdir}" || exit 1\n      "$GITHUB_WORKSPACE/.github/import-wineopenxr.sh" "${srcdir}/${_winesrcdir}" "/tmp/proton/wineopenxr" || exit 1' non-makepkg-build.sh
+          sed -i '/      _source_cleanup/a\      "$GITHUB_WORKSPACE/.github/import-msicu.sh" "${srcdir}/${_winesrcdir}" || exit 1\n      "$GITHUB_WORKSPACE/.github/fetch-vulkan-registry.sh" "${srcdir}/${_winesrcdir}" || exit 1\n      "$GITHUB_WORKSPACE/.github/import-wineopenxr.sh" "${srcdir}/${_winesrcdir}" "/tmp/proton/wineopenxr" || exit 1' non-makepkg-build.sh
           recipe=/home/runner/.config/frogminer/wine-tkg.cfg
           sed -i '/^_GCC_FLAGS=/d; /^_LD_FLAGS=/d' "$recipe"
           sed -i '$a_GCC_FLAGS="-O2 -g -ffile-prefix-map=${_where}=/usr/src/soda/tkg -pipe -msse3 -mfpmath=sse -ftree-vectorize -Wno-error=implicit-function-declaration -Wno-error=incompatible-pointer-types -Wno-missing-profile -fprofile-use=/tmp/soda-pgo/profiles -fprofile-correction -fprofile-partial-training -fprofile-exclude-files=preloader"' "$recipe"

@@ -326,6 +326,7 @@ jobs:
           cd "$source_dir"
           ./tools/make_requests
           ./tools/make_specfiles
+          "$GITHUB_WORKSPACE/.github/fetch-vulkan-registry.sh" .
           ./dlls/winevulkan/make_vulkan -v
           autoreconf -fiv
 
