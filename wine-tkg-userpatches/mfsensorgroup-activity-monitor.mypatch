@@ -1,0 +1,384 @@
+mfsensorgroup: Add MFCreateSensorActivityMonitor.
+
+diff --git a/configure.ac b/configure.ac
+index 7434ef9..9c38ce4 100644
+--- a/configure.ac
++++ b/configure.ac
+@@ -2940,6 +2940,8 @@ WINE_CONFIG_MAKEFILE(dlls/mfplay)
+ WINE_CONFIG_MAKEFILE(dlls/mfplay/tests)
+ WINE_CONFIG_MAKEFILE(dlls/mfreadwrite)
+ WINE_CONFIG_MAKEFILE(dlls/mfreadwrite/tests)
++WINE_CONFIG_MAKEFILE(dlls/mfsensorgroup)
++WINE_CONFIG_MAKEFILE(dlls/mfsensorgroup/tests)
+ WINE_CONFIG_MAKEFILE(dlls/mfsrcsnk)
+ WINE_CONFIG_MAKEFILE(dlls/mfsrcsnk/tests)
+ WINE_CONFIG_MAKEFILE(dlls/mgmtapi)
+diff --git a/dlls/mfsensorgroup/Makefile.in b/dlls/mfsensorgroup/Makefile.in
+new file mode 100644
+index 0000000..6e9dc34
+--- /dev/null
++++ b/dlls/mfsensorgroup/Makefile.in
+@@ -0,0 +1,6 @@
++MODULE    = mfsensorgroup.dll
++IMPORTLIB = mfsensorgroup
++IMPORTS   = uuid mfuuid
++
++SOURCES = \
++	main.c
+diff --git a/dlls/mfsensorgroup/main.c b/dlls/mfsensorgroup/main.c
+new file mode 100644
+index 0000000..ca5cf4c
+--- /dev/null
++++ b/dlls/mfsensorgroup/main.c
+@@ -0,0 +1,128 @@
++/*
++ * Copyright 2026 Mirko Brombin
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#include <stdarg.h>
++#include <stdlib.h>
++
++#define COBJMACROS
++#include "windef.h"
++#include "winbase.h"
++#include "mfidl.h"
++#include "wine/debug.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(mfplat);
++
++struct activity_monitor
++{
++    IMFSensorActivityMonitor IMFSensorActivityMonitor_iface;
++    LONG refcount;
++    IMFSensorActivitiesReportCallback *callback;
++};
++
++static struct activity_monitor *impl_from_IMFSensorActivityMonitor(IMFSensorActivityMonitor *iface)
++{
++    return CONTAINING_RECORD(iface, struct activity_monitor, IMFSensorActivityMonitor_iface);
++}
++
++static HRESULT WINAPI activity_monitor_QueryInterface(IMFSensorActivityMonitor *iface, REFIID riid, void **out)
++{
++    TRACE("%p, %s, %p.\n", iface, debugstr_guid(riid), out);
++
++    if (IsEqualIID(riid, &IID_IMFSensorActivityMonitor) || IsEqualIID(riid, &IID_IUnknown))
++    {
++        *out = iface;
++        IMFSensorActivityMonitor_AddRef(iface);
++        return S_OK;
++    }
++
++    WARN("Unsupported interface %s.\n", debugstr_guid(riid));
++    *out = NULL;
++    return E_NOINTERFACE;
++}
++
++static ULONG WINAPI activity_monitor_AddRef(IMFSensorActivityMonitor *iface)
++{
++    struct activity_monitor *monitor = impl_from_IMFSensorActivityMonitor(iface);
++    ULONG refcount = InterlockedIncrement(&monitor->refcount);
++
++    TRACE("%p, refcount %lu.\n", iface, refcount);
++
++    return refcount;
++}
++
++static ULONG WINAPI activity_monitor_Release(IMFSensorActivityMonitor *iface)
++{
++    struct activity_monitor *monitor = impl_from_IMFSensorActivityMonitor(iface);
++    ULONG refcount = InterlockedDecrement(&monitor->refcount);
++
++    TRACE("%p, refcount %lu.\n", iface, refcount);
++
++    if (!refcount)
++    {
++        if (monitor->callback) IMFSensorActivitiesReportCallback_Release(monitor->callback);
++        free(monitor);
++    }
++
++    return refcount;
++}
++
++static HRESULT WINAPI activity_monitor_Start(IMFSensorActivityMonitor *iface)
++{
++    FIXME("%p, activity reports are not delivered.\n", iface);
++
++    return S_OK;
++}
++
++static HRESULT WINAPI activity_monitor_Stop(IMFSensorActivityMonitor *iface)
++{
++    TRACE("%p.\n", iface);
++
++    return S_OK;
++}
++
++static const IMFSensorActivityMonitorVtbl activity_monitor_vtbl =
++{
++    activity_monitor_QueryInterface,
++    activity_monitor_AddRef,
++    activity_monitor_Release,
++    activity_monitor_Start,
++    activity_monitor_Stop,
++};
++
++/***********************************************************************
++ *      MFCreateSensorActivityMonitor (mfsensorgroup.@)
++ */
++HRESULT WINAPI MFCreateSensorActivityMonitor(IMFSensorActivitiesReportCallback *callback,
++        IMFSensorActivityMonitor **out)
++{
++    struct activity_monitor *monitor;
++
++    TRACE("%p, %p.\n", callback, out);
++
++    if (!out) return E_POINTER;
++    *out = NULL;
++
++    if (!(monitor = calloc(1, sizeof(*monitor)))) return E_OUTOFMEMORY;
++
++    monitor->IMFSensorActivityMonitor_iface.lpVtbl = &activity_monitor_vtbl;
++    monitor->refcount = 1;
++    if ((monitor->callback = callback)) IMFSensorActivitiesReportCallback_AddRef(callback);
++
++    *out = &monitor->IMFSensorActivityMonitor_iface;
++    return S_OK;
++}
+diff --git a/dlls/mfsensorgroup/mfsensorgroup.spec b/dlls/mfsensorgroup/mfsensorgroup.spec
+new file mode 100644
+index 0000000..dd35572
+--- /dev/null
++++ b/dlls/mfsensorgroup/mfsensorgroup.spec
+@@ -0,0 +1,10 @@
++@ stub MFCreateCameraControlMonitor
++@ stub MFCreateCameraOcclusionStateMonitor
++@ stub MFCreateRelativePanelWatcher
++@ stdcall MFCreateSensorActivityMonitor(ptr ptr)
++@ stub MFCreateSensorGroup
++@ stub MFCreateSensorProfile
++@ stub MFCreateSensorProfileCollection
++@ stub MFCreateSensorStream
++@ stub MFCreateVirtualCamera
++@ stub MFIsVirtualCameraTypeSupported
+diff --git a/dlls/mfsensorgroup/tests/Makefile.in b/dlls/mfsensorgroup/tests/Makefile.in
+new file mode 100644
+index 0000000..e36e4e5
+--- /dev/null
++++ b/dlls/mfsensorgroup/tests/Makefile.in
+@@ -0,0 +1,5 @@
++TESTDLL   = mfsensorgroup.dll
++IMPORTS   = mfsensorgroup ole32 uuid mfuuid
++
++SOURCES = \
++	mfsensorgroup.c
+diff --git a/dlls/mfsensorgroup/tests/mfsensorgroup.c b/dlls/mfsensorgroup/tests/mfsensorgroup.c
+new file mode 100644
+index 0000000..7d42782
+--- /dev/null
++++ b/dlls/mfsensorgroup/tests/mfsensorgroup.c
+@@ -0,0 +1,111 @@
++/*
++ * Copyright 2026 Mirko Brombin
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#include <stdarg.h>
++
++#define COBJMACROS
++#include "windef.h"
++#include "winbase.h"
++#include "mfidl.h"
++#include "wine/test.h"
++
++struct report_callback
++{
++    IMFSensorActivitiesReportCallback IMFSensorActivitiesReportCallback_iface;
++    LONG refcount;
++};
++
++static struct report_callback *impl_from_IMFSensorActivitiesReportCallback(IMFSensorActivitiesReportCallback *iface)
++{
++    return CONTAINING_RECORD(iface, struct report_callback, IMFSensorActivitiesReportCallback_iface);
++}
++
++static HRESULT WINAPI report_callback_QueryInterface(IMFSensorActivitiesReportCallback *iface, REFIID riid, void **out)
++{
++    if (IsEqualIID(riid, &IID_IMFSensorActivitiesReportCallback) || IsEqualIID(riid, &IID_IUnknown))
++    {
++        *out = iface;
++        IMFSensorActivitiesReportCallback_AddRef(iface);
++        return S_OK;
++    }
++    *out = NULL;
++    return E_NOINTERFACE;
++}
++
++static ULONG WINAPI report_callback_AddRef(IMFSensorActivitiesReportCallback *iface)
++{
++    return InterlockedIncrement(&impl_from_IMFSensorActivitiesReportCallback(iface)->refcount);
++}
++
++static ULONG WINAPI report_callback_Release(IMFSensorActivitiesReportCallback *iface)
++{
++    return InterlockedDecrement(&impl_from_IMFSensorActivitiesReportCallback(iface)->refcount);
++}
++
++static HRESULT WINAPI report_callback_OnActivitiesReport(IMFSensorActivitiesReportCallback *iface,
++        IMFSensorActivitiesReport *report)
++{
++    return S_OK;
++}
++
++static const IMFSensorActivitiesReportCallbackVtbl report_callback_vtbl =
++{
++    report_callback_QueryInterface,
++    report_callback_AddRef,
++    report_callback_Release,
++    report_callback_OnActivitiesReport,
++};
++
++static void test_activity_monitor(void)
++{
++    struct report_callback callback = {{&report_callback_vtbl}, 1};
++    IMFSensorActivityMonitor *monitor;
++    IUnknown *unk;
++    HRESULT hr;
++
++    hr = MFCreateSensorActivityMonitor(&callback.IMFSensorActivitiesReportCallback_iface, NULL);
++    ok(hr == E_POINTER, "Unexpected hr %#lx.\n", hr);
++
++    hr = MFCreateSensorActivityMonitor(&callback.IMFSensorActivitiesReportCallback_iface, &monitor);
++    ok(hr == S_OK, "Unexpected hr %#lx.\n", hr);
++    ok(callback.refcount > 1, "Unexpected refcount %ld.\n", callback.refcount);
++
++    hr = IMFSensorActivityMonitor_QueryInterface(monitor, &IID_IUnknown, (void **)&unk);
++    ok(hr == S_OK, "Unexpected hr %#lx.\n", hr);
++    IUnknown_Release(unk);
++
++    hr = IMFSensorActivityMonitor_Start(monitor);
++    ok(hr == S_OK, "Unexpected hr %#lx.\n", hr);
++    hr = IMFSensorActivityMonitor_Stop(monitor);
++    ok(hr == S_OK, "Unexpected hr %#lx.\n", hr);
++
++    IMFSensorActivityMonitor_Release(monitor);
++    ok(callback.refcount == 1, "Unexpected refcount %ld.\n", callback.refcount);
++}
++
++START_TEST(mfsensorgroup)
++{
++    HRESULT hr;
++
++    hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);
++    ok(hr == S_OK, "Unexpected hr %#lx.\n", hr);
++
++    test_activity_monitor();
++
++    CoUninitialize();
++}
+diff --git a/include/mfidl.idl b/include/mfidl.idl
+index 23bfeb5..097f031 100644
+--- a/include/mfidl.idl
++++ b/include/mfidl.idl
+@@ -1677,6 +1677,74 @@ cpp_quote("EXTERN_GUID(CLSID_AudioResamplerMediaObject, 0xf447b69e, 0x1884, 0x4a
+ cpp_quote("EXTERN_GUID(CLSID_MP3DecMediaObject, 0xbbeea841, 0x0a63, 0x4f52, 0xa7, 0xab, 0xa9, 0xb3, 0xa8, 0x4e, 0xd3, 0x8a);")
+ cpp_quote("EXTERN_GUID(CLSID_WMADecMediaObject, 0x2eeb4adf, 0x4578, 0x4d10, 0xbc, 0xa7, 0xbb, 0x95, 0x5f, 0x56, 0x32, 0x0a);")
+ 
++typedef enum MFSensorDeviceMode
++{
++    MFSensorDeviceMode_Controller = 0,
++    MFSensorDeviceMode_Shared = 1
++} MFSensorDeviceMode;
++
++[
++    object,
++    uuid(39dc7f4a-b141-4719-813c-a7f46162a2b8),
++    local
++]
++interface IMFSensorProcessActivity : IUnknown
++{
++    HRESULT GetProcessId([out] ULONG *pid);
++    HRESULT GetStreamingState([out] BOOL *streaming);
++    HRESULT GetStreamingMode([out] MFSensorDeviceMode *mode);
++    HRESULT GetReportTime([out] FILETIME *time);
++}
++
++[
++    object,
++    uuid(3e8c4be1-a8c2-4528-90de-2851bde5fead),
++    local
++]
++interface IMFSensorActivityReport : IUnknown
++{
++    HRESULT GetFriendlyName([out] LPWSTR name, [in] ULONG length, [out] ULONG *written);
++    HRESULT GetSymbolicLink([out] LPWSTR link, [in] ULONG length, [out] ULONG *written);
++    HRESULT GetProcessCount([out] ULONG *count);
++    HRESULT GetProcessActivity([in] ULONG index, [out] IMFSensorProcessActivity **activity);
++}
++
++[
++    object,
++    uuid(683f7a5e-4a19-43cd-b1a9-dbf4ab3f7777),
++    local
++]
++interface IMFSensorActivitiesReport : IUnknown
++{
++    HRESULT GetCount([out] ULONG *count);
++    HRESULT GetActivityReport([in] ULONG index, [out] IMFSensorActivityReport **report);
++    HRESULT GetActivityReportByDeviceName([in] LPCWSTR name, [out] IMFSensorActivityReport **report);
++}
++
++[
++    object,
++    uuid(de5072ee-dbe3-46dc-8a87-b6f631194751),
++    local
++]
++interface IMFSensorActivitiesReportCallback : IUnknown
++{
++    HRESULT OnActivitiesReport([in] IMFSensorActivitiesReport *report);
++}
++
++[
++    object,
++    uuid(d0cef145-b3f4-4340-a2e5-7a5080ca05cb),
++    local
++]
++interface IMFSensorActivityMonitor : IUnknown
++{
++    HRESULT Start();
++    HRESULT Stop();
++}
++
++cpp_quote("HRESULT WINAPI MFCreateSensorActivityMonitor(IMFSensorActivitiesReportCallback *callback,")
++cpp_quote("        IMFSensorActivityMonitor **monitor);")
++
+ cpp_quote("EXTERN_GUID(CLSID_HttpSchemePlugin, 0x44cb442b, 0x9da9, 0x49df, 0xb3, 0xfd, 0x02, 0x37, 0x77, 0xb1, 0x6e, 0x50);")
+ cpp_quote("EXTERN_GUID(CLSID_NetSchemePlugin, 0xe9f4ebab, 0xd97b, 0x463e, 0xa2, 0xb1, 0xc5, 0x4e, 0xe3, 0xf9, 0x41, 0x4d);")
+ cpp_quote("EXTERN_GUID(CLSID_UrlmonSchemePlugin, 0x9ec4b4f9, 0x3029, 0x45ad, 0x94, 0x7b, 0x34, 0x4d, 0xe2, 0xa2, 0x49, 0xe2);")

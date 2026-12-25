@@ -40,6 +40,29 @@ static int check_factory(const WCHAR *class_name, const GUID *iid, const char *l
     return 0;
 }
 
+static int check_sensor_activity_monitor(void)
+{
+    HRESULT (WINAPI *create_monitor)(IUnknown *, IUnknown **);
+    IUnknown *monitor = NULL;
+    HMODULE module;
+    HRESULT hr;
+
+    module = LoadLibraryW(L"mfsensorgroup.dll");
+    create_monitor = module ? (void *)GetProcAddress(module, "MFCreateSensorActivityMonitor") : NULL;
+    if (!create_monitor)
+    {
+        printf("sensor_activity_monitor:missing\n");
+        return 1;
+    }
+
+    hr = create_monitor(NULL, &monitor);
+    printf("sensor_activity_monitor:%08lx\n", (unsigned long)hr);
+    if (FAILED(hr)) return 1;
+
+    IUnknown_Release(monitor);
+    return 0;
+}
+
 int main(void)
 {
     int failures = 0;
@@ -65,6 +88,7 @@ int main(void)
             &iid_web_authentication_core_manager_statics4, "web_authentication_manager");
     failures += check_factory(L"Windows.UI.Composition.CompositionEffectSourceParameter",
             &iid_composition_effect_source_parameter_factory, "composition_effect_source_parameter");
+    failures += check_sensor_activity_monitor();
 
     RoUninitialize();
     return failures != 0;

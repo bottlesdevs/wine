@@ -2481,6 +2481,7 @@ jobs:
             grep -Fx 'retail_info:00000000' "$log"
             grep -Fx 'web_authentication_manager:00000000' "$log"
             grep -Fx 'composition_effect_source_parameter:00000000' "$log"
+            grep -Fx 'sensor_activity_monitor:00000000' "$log"
             "$runner_dir/bin/wine" reg add \
               "HKLM\Software\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\\$(basename "$ldap_executable")" \
               /v GlobalFlag /t REG_DWORD /d 112 /f
