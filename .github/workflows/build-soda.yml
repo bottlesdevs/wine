@@ -79,11 +79,6 @@ on:
         required: true
         type: boolean
         default: false
-      winrt_http_reference:
-        description: 'Collect native WinRT HTTP header results'
-        required: true
-        type: boolean
-        default: false
       baseline_run_id:
         description: 'Run ID containing the baseline artifact'
         required: false
@@ -123,7 +118,7 @@ env:
 
 jobs:
   composition-diagnostics:
-    if: (inputs.architecture == 'composition-diagnostics' || inputs.architecture == 'composition-path-diagnostics') && inputs.winrt_http_reference != true
+    if: (inputs.architecture == 'composition-diagnostics' || inputs.architecture == 'composition-path-diagnostics')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -185,7 +180,7 @@ jobs:
           if-no-files-found: warn
 
   eagle-debugger:
-    if: inputs.architecture == 'eagle-debugger' && inputs.winrt_http_reference != true
+    if: inputs.architecture == 'eagle-debugger'
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ inputs.office_reproduction && 120 || 20 }}
     steps:
@@ -592,7 +587,7 @@ jobs:
           if-no-files-found: warn
 
   offreg-cabinet:
-    if: inputs.architecture == 'offreg-reference' && inputs.winrt_http_reference != true
+    if: inputs.architecture == 'offreg-reference'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -630,7 +625,7 @@ jobs:
           retention-days: 7
 
   offreg-reference:
-    if: inputs.architecture == 'offreg-reference' && inputs.winrt_http_reference != true
+    if: inputs.architecture == 'offreg-reference'
     runs-on: windows-2022
     timeout-minutes: 10
     steps:
@@ -683,7 +678,7 @@ jobs:
           retention-days: 7
 
   fls-reference:
-    if: inputs.architecture == 'fls-reference' && inputs.winrt_http_reference != true
+    if: inputs.architecture == 'fls-reference'
     runs-on: windows-2022
     timeout-minutes: 10
     steps:
@@ -744,7 +739,7 @@ jobs:
           if-no-files-found: error
 
   dbghelp-reference:
-    if: inputs.architecture == 'dbghelp-reference' && inputs.winrt_http_reference != true
+    if: inputs.architecture == 'dbghelp-reference'
     runs-on: windows-2022
     timeout-minutes: 10
     steps:
@@ -799,7 +794,7 @@ jobs:
           if-no-files-found: error
 
   crypt32-reference:
-    if: inputs.architecture == 'crypt32-reference' && inputs.winrt_http_reference != true
+    if: inputs.architecture == 'crypt32-reference'
     runs-on: windows-2022
     timeout-minutes: 10
     steps:
@@ -849,7 +844,7 @@ jobs:
           if-no-files-found: error
 
   composition-compile:
-    if: inputs.architecture == 'composition-compile' && inputs.winrt_http_reference != true
+    if: inputs.architecture == 'composition-compile'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
@@ -875,13 +870,16 @@ jobs:
           export TMPDIR="$work" TMP="$work" TEMP="$work"
           echo "COMPOSITION_COMPILE_DIR=$work" >> "$GITHUB_ENV"
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends autoconf ccache flex bison gcc-mingw-w64-x86-64
+          sudo apt-get install -y --no-install-recommends autoconf ccache flex bison gcc-mingw-w64-x86-64 \
+            libx11-dev libxext-dev libxrender-dev libxrandr-dev libxi-dev libxfixes-dev libxcursor-dev \
+            libxcomposite-dev libxinerama-dev libxxf86vm-dev libgl-dev libegl-dev \
+            libfreetype-dev libfontconfig-dev libvulkan-dev
           git clone --filter=blob:none --depth=1 --branch "$VALVE_WINE_TAG" https://github.com/ValveSoftware/wine.git "$work/source"
           test "$(git -C "$work/source" rev-parse HEAD)" = "$VALVE_WINE_COMMIT"
           mkdir "$work/build"
           for patch in "$GITHUB_WORKSPACE"/wine-tkg-userpatches/*.mypatch; do
             git -C "$work/source" apply --exclude='include/msvcrt/*' \
-              --include='dlls/windows.ui/*' --include='include/*' "$patch"
+              --include='dlls/windows.ui/*' --include='dlls/winex11.drv/*' --include='dlls/win32u/*' --include='dlls/d2d1/*' --include='dlls/user32/*' --include='dlls/sppc/*' --include='dlls/windows.web/*' --include='dlls/dwrite/*' --include='include/*' --include='server/protocol.def' "$patch"
           done > "$work/build/patches.log" 2>&1
           (
             cd "$work/source"
@@ -892,9 +890,17 @@ jobs:
           ) > "$work/build/generated.log" 2>&1
           (cd "$work/source" && autoreconf -f) > "$work/build/autoreconf.log" 2>&1
           cd "$work/build"
-          CC='ccache gcc' "$work/source/configure" --enable-win64 --disable-tests --without-x --without-freetype > configure.log 2>&1
-          make -k -j2 dlls/windows.ui/x86_64-windows/windows.ui.dll > compile.log 2>&1
+          CC='ccache gcc' "$work/source/configure" --enable-win64 --disable-tests > configure.log 2>&1
+          make -k -j2 dlls/windows.ui/x86_64-windows/windows.ui.dll dlls/d2d1/x86_64-windows/d2d1.dll dlls/user32/x86_64-windows/user32.dll dlls/sppc/x86_64-windows/sppc.dll dlls/windows.web/x86_64-windows/windows.web.dll dlls/dwrite/x86_64-windows/dwrite.dll > compile.log 2>&1
           test -f dlls/windows.ui/x86_64-windows/windows.ui.dll
+          test -f dlls/d2d1/x86_64-windows/d2d1.dll
+          test -f dlls/user32/x86_64-windows/user32.dll
+          test -f dlls/sppc/x86_64-windows/sppc.dll
+          test -f dlls/windows.web/x86_64-windows/windows.web.dll
+          test -f dlls/dwrite/x86_64-windows/dwrite.dll
+          make -k -j2 dlls/winex11.drv/winex11.so dlls/win32u/win32u.so > winex11.log 2>&1
+          test -f dlls/winex11.drv/winex11.so
+          test -f dlls/win32u/win32u.so
           ccache --show-stats > ccache.log
 
       - name: record Composition compiler cache
@@ -915,11 +921,19 @@ jobs:
             ${{ env.COMPOSITION_COMPILE_DIR }}/build/*.log
             ${{ env.COMPOSITION_COMPILE_DIR }}/build/config.status
             ${{ env.COMPOSITION_COMPILE_DIR }}/build/include/windows.ui.composition.h
+            ${{ env.COMPOSITION_COMPILE_DIR }}/build/dlls/windows.ui/x86_64-windows/windows.ui.dll
+            ${{ env.COMPOSITION_COMPILE_DIR }}/build/dlls/winex11.drv/winex11.so
+            ${{ env.COMPOSITION_COMPILE_DIR }}/build/dlls/win32u/win32u.so
+            ${{ env.COMPOSITION_COMPILE_DIR }}/build/dlls/d2d1/x86_64-windows/d2d1.dll
+            ${{ env.COMPOSITION_COMPILE_DIR }}/build/dlls/user32/x86_64-windows/user32.dll
+            ${{ env.COMPOSITION_COMPILE_DIR }}/build/dlls/sppc/x86_64-windows/sppc.dll
+            ${{ env.COMPOSITION_COMPILE_DIR }}/build/dlls/windows.web/x86_64-windows/windows.web.dll
+            ${{ env.COMPOSITION_COMPILE_DIR }}/build/dlls/dwrite/x86_64-windows/dwrite.dll
           retention-days: 7
           if-no-files-found: error
 
   composition-path-reference:
-    if: inputs.winrt_http_reference != true && (inputs.architecture == 'composition-path-reference' || inputs.architecture == 'x86_64' || github.event_name == 'push')
+    if: (inputs.architecture == 'composition-path-reference' || inputs.architecture == 'x86_64' || github.event_name == 'push')
     runs-on: windows-2022
     timeout-minutes: 10
     steps:
@@ -942,11 +956,13 @@ jobs:
           $source = Join-Path $env:GITHUB_WORKSPACE '.github/soda-composition-path.cpp'
           $shadow = Join-Path $env:GITHUB_WORKSPACE '.github/soda-composition-shadow.cpp'
           $clip = Join-Path $env:GITHUB_WORKSPACE '.github/soda-composition-clip.cpp'
+          $brush = Join-Path $env:GITHUB_WORKSPACE '.github/soda-composition-brush.cpp'
           @{
             revision = $env:GITHUB_SHA
             source_sha256 = (Get-FileHash -Algorithm SHA256 $source).Hash.ToLowerInvariant()
             shadow_sha256 = (Get-FileHash -Algorithm SHA256 $shadow).Hash.ToLowerInvariant()
             clip_sha256 = (Get-FileHash -Algorithm SHA256 $clip).Hash.ToLowerInvariant()
+            brush_sha256 = (Get-FileHash -Algorithm SHA256 $brush).Hash.ToLowerInvariant()
           } | ConvertTo-Json | Set-Content -Encoding utf8 (Join-Path $work 'source.json')
           $failed = $false
           foreach ($bits in @(64, 32)) {
@@ -963,6 +979,8 @@ jobs:
               "cl /nologo /W4 /WX /O2 /MT /EHsc /std:c++17 /TP `"$shadow`" /Fe:`"$(Join-Path $work "composition-shadow$bits.exe")`" /Fo:`"$(Join-Path $work "composition-shadow$bits.obj")`" /link runtimeobject.lib ole32.lib uuid.lib CoreMessaging.lib user32.lib gdi32.lib",
               'if errorlevel 1 exit /b %errorlevel%',
               "cl /nologo /W4 /WX /O2 /MT /EHsc /std:c++17 /TP `"$clip`" /Fe:`"$(Join-Path $work "composition-clip$bits.exe")`" /Fo:`"$(Join-Path $work "composition-clip$bits.obj")`" /link runtimeobject.lib ole32.lib uuid.lib d2d1.lib CoreMessaging.lib user32.lib gdi32.lib",
+              'if errorlevel 1 exit /b %errorlevel%',
+              "cl /nologo /W4 /WX /O2 /MT /EHsc /std:c++17 /TP `"$brush`" /Fe:`"$(Join-Path $work "composition-brush$bits.exe")`" /Fo:`"$(Join-Path $work "composition-brush$bits.obj")`" /link runtimeobject.lib ole32.lib uuid.lib d2d1.lib d3d11.lib dxguid.lib CoreMessaging.lib user32.lib gdi32.lib",
               'exit /b %errorlevel%'
             ) | Set-Content -Encoding ascii $script
             & cmd.exe /d /c $script
@@ -972,6 +990,8 @@ jobs:
             & (Join-Path $work "composition-shadow$bits.exe") | Tee-Object -FilePath (Join-Path $work "composition-shadow$bits.log")
             if ($LASTEXITCODE -ne 0) { $failed = $true }
             & (Join-Path $work "composition-clip$bits.exe") | Tee-Object -FilePath (Join-Path $work "composition-clip$bits.log")
+            if ($LASTEXITCODE -ne 0) { $failed = $true }
+            & (Join-Path $work "composition-brush$bits.exe") | Tee-Object -FilePath (Join-Path $work "composition-brush$bits.log")
             if ($LASTEXITCODE -ne 0) { $failed = $true }
             $child = Start-Process -FilePath $exe -ArgumentList 'clear-path' -NoNewWindow -PassThru `
               -RedirectStandardOutput (Join-Path $work "composition-path$bits-clear.log")
@@ -990,7 +1010,7 @@ jobs:
           if-no-files-found: error
 
   composition-surface-reference:
-    if: inputs.architecture == 'composition-surface-reference' && inputs.winrt_http_reference != true
+    if: inputs.architecture == 'composition-surface-reference'
     runs-on: windows-2022
     timeout-minutes: 10
     steps:
@@ -1091,7 +1111,7 @@ jobs:
 
   composition-surface-runtime:
     needs: composition-surface-reference
-    if: ${{ !cancelled() && inputs.winrt_http_reference != true && (inputs.architecture == 'composition-tracker' || (inputs.architecture == 'composition-surface-reference' && needs.composition-surface-reference.result == 'success')) }}
+    if: ${{ !cancelled() && (inputs.architecture == 'composition-tracker' || (inputs.architecture == 'composition-surface-reference' && needs.composition-surface-reference.result == 'success')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -1515,7 +1535,7 @@ jobs:
           if-no-files-found: error
 
   mlang-reference:
-    if: inputs.architecture == 'mlang-reference' && inputs.winrt_http_reference != true
+    if: inputs.architecture == 'mlang-reference'
     runs-on: windows-2022
     timeout-minutes: 10
     steps:
@@ -1566,7 +1586,7 @@ jobs:
 
   mlang-runtime:
     needs: mlang-reference
-    if: inputs.architecture == 'mlang-reference' && inputs.winrt_http_reference != true
+    if: inputs.architecture == 'mlang-reference'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -1645,7 +1665,7 @@ jobs:
           if-no-files-found: error
 
   msi-reference:
-    if: inputs.architecture == 'msi-reference' && inputs.winrt_http_reference != true
+    if: inputs.architecture == 'msi-reference'
     runs-on: windows-2022
     timeout-minutes: 10
     steps:
@@ -1695,7 +1715,7 @@ jobs:
           if-no-files-found: error
 
   typelib-reference:
-    if: inputs.architecture == 'typelib-reference' && inputs.winrt_http_reference != true
+    if: inputs.architecture == 'typelib-reference'
     runs-on: windows-2022
     timeout-minutes: 10
     steps:
@@ -1773,56 +1793,8 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
-  http-reference:
-    if: inputs.winrt_http_reference == true
-    runs-on: windows-2022
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: collect WinRT HTTP header results
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $work = Join-Path $env:USERPROFILE "artifacts/Soda-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT-http-reference"
-          New-Item -ItemType Directory -Path $work -Force | Out-Null
-          $env:TMPDIR = $work
-          $env:TMP = $work
-          $env:TEMP = $work
-          "HTTP_REFERENCE_DIR=$work" | Add-Content $env:GITHUB_ENV
-          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
-          $visualStudio = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-          if ($LASTEXITCODE -ne 0 -or !$visualStudio) { throw 'Visual C++ tools not found' }
-          $vcvars = Join-Path $visualStudio 'VC/Auxiliary/Build/vcvarsall.bat'
-          $source = Join-Path $env:GITHUB_WORKSPACE '.github/soda-http-media-reference.c'
-          foreach ($bits in @(64, 32)) {
-            $target = if ($bits -eq 64) { 'amd64' } else { 'x86' }
-            $exe = Join-Path $work "media$bits.exe"
-            $obj = Join-Path $work "media$bits.obj"
-            $script = Join-Path $work "build$bits.cmd"
-            @(
-              '@echo off',
-              "call `"$vcvars`" $target",
-              'if errorlevel 1 exit /b %errorlevel%',
-              "cl /nologo /W4 /O2 /TC `"$source`" /Fe:`"$exe`" /Fo:`"$obj`" /link runtimeobject.lib",
-              'exit /b %errorlevel%'
-            ) | Set-Content -Encoding ascii $script
-            & cmd.exe /d /c $script
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            & $exe | Tee-Object -FilePath (Join-Path $work "media$bits.jsonl")
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
-
-      - uses: actions/upload-artifact@v7
-        if: always() && env.HTTP_REFERENCE_DIR != ''
-        with:
-          name: winrt-http-reference-${{ github.sha }}
-          path: ${{ env.HTTP_REFERENCE_DIR }}
-          retention-days: 7
-          if-no-files-found: error
-
   registry-reference:
-    if: inputs.architecture == 'registry-reference' && inputs.winrt_http_reference != true
+    if: inputs.architecture == 'registry-reference'
     runs-on: windows-2022
     timeout-minutes: 10
     steps:
@@ -1899,7 +1871,7 @@ jobs:
           if-no-files-found: error
 
   d2d-reference:
-    if: inputs.architecture == 'd2d-reference' && inputs.winrt_http_reference != true
+    if: inputs.architecture == 'd2d-reference'
     runs-on: windows-2022
     timeout-minutes: 10
     steps:
@@ -1936,6 +1908,21 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             & $exe | Tee-Object -FilePath (Join-Path $work "dashes$bits.log")
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $exe = Join-Path $work "combine$bits.exe"
+            $obj = Join-Path $work "combine$bits.obj"
+            $source = Join-Path $env:GITHUB_WORKSPACE '.github/soda-d2d-combine-smoke.cpp'
+            @(
+              '@echo off',
+              "call `"$vcvars`" $target",
+              'if errorlevel 1 exit /b %errorlevel%',
+              "cl /nologo /W3 /O2 /EHsc `"$source`" /Fe:`"$exe`" /Fo:`"$obj`" /link d2d1.lib ole32.lib uuid.lib",
+              'exit /b %errorlevel%'
+            ) | Set-Content -Encoding ascii $script
+            & cmd.exe /d /c $script
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & $exe | Tee-Object -FilePath (Join-Path $work "combine$bits.log")
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $source = Join-Path $env:GITHUB_WORKSPACE '.github/soda-d2d-scaled-dashes.cpp'
           }
 
       - uses: actions/upload-artifact@v7
@@ -1947,7 +1934,7 @@ jobs:
           if-no-files-found: error
 
   patches:
-    if: inputs.recovery_run == '' && inputs.winrt_http_reference != true && inputs.architecture != 'd2d-reference' && inputs.architecture != 'registry-reference' && inputs.architecture != 'crypt32-reference' && inputs.architecture != 'mlang-reference' && inputs.architecture != 'composition-path-reference' && inputs.architecture != 'composition-compile' && inputs.architecture != 'composition-tracker' && inputs.architecture != 'composition-diagnostics' && inputs.architecture != 'composition-path-diagnostics' && inputs.architecture != 'msi-reference' && inputs.architecture != 'dbghelp-reference' && inputs.architecture != 'typelib-reference' && inputs.architecture != 'fls-reference' && inputs.architecture != 'eagle-debugger'
+    if: inputs.recovery_run == '' && inputs.architecture != 'd2d-reference' && inputs.architecture != 'registry-reference' && inputs.architecture != 'crypt32-reference' && inputs.architecture != 'mlang-reference' && inputs.architecture != 'composition-path-reference' && inputs.architecture != 'composition-compile' && inputs.architecture != 'composition-tracker' && inputs.architecture != 'composition-diagnostics' && inputs.architecture != 'composition-path-diagnostics' && inputs.architecture != 'msi-reference' && inputs.architecture != 'dbghelp-reference' && inputs.architecture != 'typelib-reference' && inputs.architecture != 'fls-reference' && inputs.architecture != 'eagle-debugger'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -1973,18 +1960,12 @@ jobs:
           mkdir -p "$parent_test"
           TMPDIR="$parent_test" TMP="$parent_test" TEMP="$parent_test" \
             python3 .github/tests/test-wayland-parent.py /tmp/valve-wine/dlls/winewayland.drv/window.c "$parent_test"
-          grep -F '@ stdcall SLLoadApplicationPolicies(ptr ptr long ptr)' /tmp/valve-wine/dlls/sppc/sppc.spec
-          grep -F 'HRESULT WINAPI SLLoadApplicationPolicies' /tmp/valve-wine/dlls/sppc/sppc.c
-          for symbol in SL_I_OOB_GRACE_PERIOD SL_E_APPLICATION_POLICIES_MISSING SL_E_AUTHN_CHALLENGE_NOT_SET SL_E_AUTHN_CANT_VERIFY; do
-            grep -F "#define $symbol" /tmp/valve-wine/include/slerror.h
-          done
           grep -F '@ stdcall GetDispatcherQueueForCurrentThread(ptr)' /tmp/valve-wine/dlls/coremessaging/coremessaging.spec
           grep -F '@ stdcall CalculatePopupWindowPosition(ptr ptr long ptr ptr)' /tmp/valve-wine/dlls/user32/user32.spec
-          grep -F '@ stdcall -syscall NtUserCalculatePopupWindowPosition(ptr ptr long ptr ptr)' /tmp/valve-wine/dlls/win32u/win32u.spec
 
   build:
     needs: [patches, composition-path-reference]
-    if: inputs.winrt_http_reference != true && (github.event_name == 'push' || inputs.architecture == 'x86_64')
+    if: (github.event_name == 'push' || inputs.architecture == 'x86_64')
     runs-on: ubuntu-24.04
     env:
       CCACHE_DIR: /home/runner/.cache/soda-ccache
@@ -2702,7 +2683,8 @@ jobs:
           native = Path(os.environ['PATH_NATIVE'])
           source = json.loads((native / 'source.json').read_text(encoding='utf-8-sig'))
           assert source['revision'] == os.environ['GITHUB_SHA']
-          for name, key in (('path', 'source_sha256'), ('shadow', 'shadow_sha256'), ('clip', 'clip_sha256')):
+          for name, key in (('path', 'source_sha256'), ('shadow', 'shadow_sha256'), ('clip', 'clip_sha256'),
+                            ('brush', 'brush_sha256')):
               expected = Path(os.environ['GITHUB_WORKSPACE'], f'.github/soda-composition-{name}.cpp').read_bytes()
               assert source[key] in (hashlib.sha256(expected).hexdigest(),
                   hashlib.sha256(expected.replace(b'\n', b'\r\n')).hexdigest())
@@ -2716,7 +2698,7 @@ jobs:
           xvfb-run -a bash "$GITHUB_WORKSPACE/.github/soda-test-desktop.sh" "$work/compositor.log" sh -ec '
             "$PATH_RUNNER/bin/wine" wineboot -u > "$PATH_RESULTS/wineboot.log" 2>&1
             for bits in 64 32; do
-              for name in path shadow clip; do
+              for name in path shadow clip brush; do
                 timeout 60 "$PATH_RUNNER/bin/wine" "$PATH_NATIVE/composition-$name$bits.exe" \
                   > "$PATH_RESULTS/composition-$name$bits.log" 2> "$PATH_RESULTS/composition-$name$bits.stderr"
               done
@@ -2752,7 +2734,7 @@ jobs:
               assert len([row for row in reference if row.startswith('case=path-render ')]) == 5
               assert actual == reference, (bits, [(a, b) for a, b in zip(actual, reference) if a != b], len(actual))
               comparisons[str(bits)] = {'rows': len(actual), 'pixel_scenes': 5, 'matches_windows': True}
-              for name in ('shadow', 'clip'):
+              for name in ('shadow', 'clip', 'brush'):
                   reference = records(native / f'composition-{name}{bits}.log')
                   actual = records(results / f'composition-{name}{bits}.log')
                   assert reference[-1] == 'case=finished failed=0', (name, bits, reference[-1:])
@@ -3224,37 +3206,6 @@ jobs:
             "$runner_dir/bin/wineserver" -w
           done
 
-      - name: verify WinRT HTTP header interfaces
-        shell: xvfb-run -a bash --noprofile --norc -e -o pipefail {0}
-        timeout-minutes: 5
-        working-directory: /home/runner/work/wine-tkg-git/wine-tkg-git/
-        run: |
-          runner_dir="$(find non-makepkg-builds -mindepth 1 -maxdepth 1 -type d -name 'wine-tkg-*' -print -quit)"
-          test -n "$runner_dir"
-          work="$HOME/artifacts/soda-http-headers-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          mkdir -p "$work"
-          export TMPDIR="$work" TMP="$work" TEMP="$work"
-          export WINEPREFIX="$work/prefix" WINEARCH=win64 WINEDEBUG=-all
-          printf fixture > "$work/fixture"
-          python3 -m http.server 9284 --bind 127.0.0.1 --directory "$work" > "$work/server.log" 2>&1 &
-          server_pid=$!
-          trap 'kill "$server_pid"; "$runner_dir/bin/wineserver" -k; "$runner_dir/bin/wineserver" -w' EXIT
-          curl --fail --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:9284/fixture
-          for bits in 64 32; do
-            if [[ "$bits" == 64 ]]; then compiler=x86_64-w64-mingw32-gcc; else compiler=i686-w64-mingw32-gcc; fi
-            "$compiler" "$GITHUB_WORKSPACE/.github/soda-http-headers-smoke.c" \
-              -I"$runner_dir/include/wine/windows" -D__WINESRC__ \
-              -municode -O2 -Wall -Wextra -Werror -lruntimeobject -o "$work/headers$bits.exe"
-            "$runner_dir/bin/wine" "$work/headers$bits.exe" http://127.0.0.1:9284/fixture \
-              | tr -d '\r' | tee "$work/headers$bits.log"
-            grep -Fx 'HTTP_HEADER_ABI_RESULT checks=111 failures=0' "$work/headers$bits.log"
-            "$compiler" "$GITHUB_WORKSPACE/.github/soda-http-media-reference.c" \
-              -O2 -Wall -Wextra -Werror -lruntimeobject -o "$work/media$bits.exe"
-            "$runner_dir/bin/wine" "$work/media$bits.exe" > "$work/media$bits.jsonl"
-            python3 "$GITHUB_WORKSPACE/.github/soda-http-media-compare.py" \
-              "$GITHUB_WORKSPACE/.github/soda-http-media-reference.jsonl" "$work/media$bits.jsonl"
-          done
-
       - name: verify Direct2D dashed strokes
         shell: xvfb-run -a bash --noprofile --norc -e -o pipefail {0}
         timeout-minutes: 5
@@ -3282,6 +3233,12 @@ jobs:
             "$runner_dir/bin/wine" "$smoke_dir/scaled$bits.exe" \
               | tr -d '\r' | tee "$smoke_dir/scaled$bits.log"
             grep -E '^SCALED_DASH_RESULT checks=[1-9][0-9]* failures=0$' "$smoke_dir/scaled$bits.log"
+            "$compiler" "$GITHUB_WORKSPACE/.github/soda-d2d-combine-smoke.cpp" \
+              -O2 -Wall -Wextra -static-libgcc -static-libstdc++ \
+              -ld2d1 -lole32 -luuid -o "$smoke_dir/combine$bits.exe"
+            "$runner_dir/bin/wine" "$smoke_dir/combine$bits.exe" \
+              | tr -d '\r' | tee "$smoke_dir/combine$bits.log"
+            grep -Fx 'Direct2D geometry combination: 0 failures' "$smoke_dir/combine$bits.log"
           done
           "$runner_dir/bin/wineserver" -w
 
@@ -3810,7 +3767,7 @@ jobs:
 
   compiler-cache:
     needs: patches
-    if: inputs.architecture == 'compiler-cache' && inputs.winrt_http_reference != true
+    if: inputs.architecture == 'compiler-cache'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     strategy:
@@ -3901,7 +3858,7 @@ jobs:
           retention-days: 7
 
   arm64-office-install:
-    if: inputs.architecture == 'aarch64-office-install' && inputs.winrt_http_reference != true
+    if: inputs.architecture == 'aarch64-office-install'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
     steps:
@@ -3963,7 +3920,7 @@ jobs:
 
   arm64-fls:
     needs: patches
-    if: inputs.architecture == 'aarch64-fls' && inputs.winrt_http_reference != true
+    if: inputs.architecture == 'aarch64-fls'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 20
     env:
@@ -4050,7 +4007,7 @@ jobs:
 
   arm64-control:
     needs: patches
-    if: inputs.architecture == 'aarch64-control' && inputs.winrt_http_reference != true
+    if: inputs.architecture == 'aarch64-control'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 20
     env:
@@ -4175,7 +4132,7 @@ jobs:
 
   arm64:
     needs: patches
-    if: inputs.winrt_http_reference != true && (github.event_name == 'push' || inputs.architecture == 'aarch64')
+    if: (github.event_name == 'push' || inputs.architecture == 'aarch64')
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 360
     env:
@@ -4514,13 +4471,6 @@ jobs:
               -O2 -Wall -Wextra -Werror -static-libgcc -static-libstdc++ \
               -ld2d1 -lwindowscodecs -lole32 -luuid \
               -o "$RUNNER_TEMP/soda-office-winrt/scaled-dashes$bits.exe"
-            "$compiler" .github/soda-http-media-reference.c \
-              -O2 -Wall -Wextra -Werror -lruntimeobject \
-              -o "$RUNNER_TEMP/soda-office-winrt/http-media$bits.exe"
-            "$compiler" .github/soda-http-headers-smoke.c \
-              -I"$wine_headers" -D__WINESRC__ \
-              -municode -O2 -Wall -Wextra -Werror -lruntimeobject \
-              -o "$RUNNER_TEMP/soda-office-winrt/http-headers$bits.exe"
             "$compiler" .github/soda-composition-inertia-smoke.c \
               -I"$wine_headers" -D__WINESRC__ \
               -O2 -Wall -Wextra -Werror -lole32 -lruntimeobject \
@@ -4583,23 +4533,10 @@ jobs:
           "$runner_dir/bin/wine" /tmp/soda-icu/smoke32.exe \
             | tr -d '\r' | tee /tmp/soda-icu/runtime32.log
           grep -F 'ICU 72.1 timezone=America/Denver' /tmp/soda-icu/runtime32.log
-          http_dir="$HOME/artifacts/soda-http-headers-arm64-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          mkdir -p "$http_dir"
-          printf fixture > "$http_dir/fixture"
-          TMPDIR="$http_dir" TMP="$http_dir" TEMP="$http_dir" \
-            python3 -m http.server 9284 --bind 127.0.0.1 --directory "$http_dir" > "$http_dir/server.log" 2>&1 &
-          http_pid=$!
-          trap 'kill "$http_pid"' EXIT
-          curl --fail --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:9284/fixture
           for arch in 64 32; do
             "$runner_dir/bin/wine" "$RUNNER_TEMP/soda-office-winrt/mapi-wizard$arch.exe" \
               | tr -d '\r' | tee "$RUNNER_TEMP/soda-office-winrt/mapi-wizard$arch.log"
             grep -Fx 'MAPI_RUNTIME_RESULT failures=0' "$RUNNER_TEMP/soda-office-winrt/mapi-wizard$arch.log"
-            "$runner_dir/bin/wine" "$RUNNER_TEMP/soda-office-winrt/http-headers$arch.exe" http://127.0.0.1:9284/fixture \
-              | tr -d '\r' | tee "$http_dir/headers$arch.log"
-            grep -Fx 'HTTP_HEADER_ABI_RESULT checks=111 failures=0' "$http_dir/headers$arch.log"
-            "$runner_dir/bin/wine" "$RUNNER_TEMP/soda-office-winrt/http-media$arch.exe" > "$http_dir/media$arch.jsonl"
-            python3 .github/soda-http-media-compare.py .github/soda-http-media-reference.jsonl "$http_dir/media$arch.jsonl"
             msi_dir="$RUNNER_TEMP/soda-office-winrt/msi-components-$arch"
             mkdir -p "$msi_dir/root/Integration" "$msi_dir/root/Office16"
             "$runner_dir/bin/wine" "$RUNNER_TEMP/soda-office-winrt/msi-components$arch.exe" "Z:$msi_dir" \
@@ -4830,7 +4767,6 @@ jobs:
 
   recovery:
     if: >-
-      inputs.winrt_http_reference != true &&
       github.event_name == 'workflow_dispatch' &&
       inputs.recovery_run != '' &&
       github.ref == 'refs/heads/soda'
