@@ -15,15 +15,26 @@
      if (!data->embedded)
 --- a/dlls/winex11.drv/mouse.c
 +++ b/dlls/winex11.drv/mouse.c
-@@ -592,6 +592,8 @@ static void map_event_coords( HWND hwnd, Window window, Window event_root, int x
-            x_root, y_root, input );
+@@ -587,6 +587,7 @@ static void map_event_coords( HWND hwnd, Window window, Window event_root, int x
+     struct x11drv_thread_data *thread_data;
+     struct x11drv_win_data *data;
+     POINT pt = { input->mi.dx, input->mi.dy };
++    HWND parent;
  
-     if (window == root_window) pt = root_to_virtual_screen( pt.x, pt.y );
-+    else if (hwnd && event_root == root_window && is_window_contained( window ))
-+        pt = root_to_virtual_screen( x_root, y_root ); /* the window rectangles are relative to the parent */
-     else if (!hwnd)
-     {
-         thread_data = x11drv_thread_data();
+     TRACE( "hwnd %p, window %lx, event_root %lx, x_root %d, y_root %d, input %p\n", hwnd, window, event_root,
+            x_root, y_root, input );
+@@ -613,6 +614,11 @@ static void map_event_coords( HWND hwnd, Window window, Window event_root, int x
+             pt.y += data->rects.visible.top;
+         }
+         release_win_data( data );
++
++        /* the rectangles of a layered child are relative to its parent */
++        parent = NtUserGetAncestor( hwnd, GA_PARENT );
++        if (parent && parent != NtUserGetDesktopWindow())
++            NtUserMapWindowPoints( parent, 0, &pt, 1, NtUserGetWinMonitorDpi( parent, MDT_RAW_DPI ) );
+     }
+ 
+     TRACE( "mapped %s to %s\n", wine_dbgstr_point( (POINT *)&input->mi.dx ), wine_dbgstr_point( &pt ) );
 --- a/dlls/winex11.drv/window.c
 +++ b/dlls/winex11.drv/window.c
 @@ -732,12 +732,13 @@ static void sync_window_region( struct x11drv_win_data *data, HRGN win_region )
@@ -65,7 +76,7 @@
 +}
 +
 +/* check if a window is stacked by restack_layered_windows instead of the window manager */
-+BOOL is_window_contained( Window window )
++static BOOL is_window_contained( Window window )
 +{
 +    Window parent = get_window_container( window );
 +    return parent && parent != root_window;
@@ -396,13 +407,3 @@
      if (restore_window)
          NtUserRedrawWindow( hwnd, NULL, 0, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_NOCHILDREN );
      if (was_fullscreen) NtUserClipCursor( NULL );
---- a/dlls/winex11.drv/x11drv.h
-+++ b/dlls/winex11.drv/x11drv.h
-@@ -733,6 +733,7 @@ extern void set_window_surface_shape( Window window, Pixmap shape, int x, int y
- extern BOOL prepare_window_surface_flush( Window window, XImage *image, const RECT *dirty );
- extern void reveal_window_after_surface_flush( Window window );
- extern BOOL is_window_staged( Window window );
-+extern BOOL is_window_contained( Window window );
- extern BOOL window_is_reparenting( HWND hwnd );
- extern BOOL window_should_take_focus( HWND hwnd, Time time );
- extern BOOL window_has_pending_wm_state( HWND hwnd, UINT state );
