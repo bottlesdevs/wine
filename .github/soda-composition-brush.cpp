@@ -148,7 +148,6 @@ static void object_state(ICompositor *compositor)
     ComPtr<ICompositionSurfaceBrush> brush;
     ComPtr<ICompositionSurfaceBrush2> brush2;
     ComPtr<IClosable> closable;
-    ComPtr<IUnknown> identity;
     Vector2 vector = {-1, -1};
     Matrix3x2 matrix = {};
     FLOAT value = -1;
@@ -248,10 +247,10 @@ static bool render(ICompositor *compositor, Core::ICompositorController *control
         {"anchor-centered", none, 0.5f, {0.25f, 0.5f}, {}, {}, {1, 1}, 0, identity, nullptr, 0},
         {"scale", none, 0, {}, {}, {}, {0.5f, 1}, 0, identity, nullptr, 0},
         {"scale-center", none, 0, {}, {16, 12}, {}, {0.5f, 0.5f}, 0, identity, nullptr, 0},
-        {"scale-center-aligned", none, 0.5f, {}, {16, 12}, {}, {0.5f, 0.5f}, 0, identity, nullptr, 0},
-        {"scale-aligned", none, 0.5f, {}, {}, {}, {0.5f, 0.5f}, 0, identity, nullptr, 0},
+        {"scale-center-aligned", none, 0.5f, {}, {16, 12}, {}, {0.5f, 1}, 0, identity, nullptr, 0},
+        {"scale-aligned", none, 0.5f, {}, {}, {}, {0.5f, 1}, 0, identity, nullptr, 0},
         {"scale-offset", none, 0, {}, {}, {8, 4}, {0.5f, 1}, 0, identity, nullptr, 0},
-        {"scale-anchor", none, 0, {0.25f, 0.5f}, {16, 12}, {}, {0.5f, 0.5f}, 0, identity, nullptr, 0},
+        {"scale-anchor", none, 0, {0.25f, 0.4f}, {16, 12}, {}, {0.5f, 0.5f}, 0, identity, nullptr, 0},
         {"rotate", none, 0, {}, {16, 12}, {}, {1, 1}, 90, identity, nullptr, 0},
         {"rotate-scale", none, 0, {}, {16, 12}, {}, {0.5f, 1}, 90, identity, nullptr, 0},
         {"rotate-anchor", none, 0, {0.25f, 0.5f}, {16, 12}, {}, {1, 1}, 90, identity, nullptr, 0},

@@ -915,6 +915,7 @@ jobs:
             ${{ env.COMPOSITION_COMPILE_DIR }}/build/*.log
             ${{ env.COMPOSITION_COMPILE_DIR }}/build/config.status
             ${{ env.COMPOSITION_COMPILE_DIR }}/build/include/windows.ui.composition.h
+            ${{ env.COMPOSITION_COMPILE_DIR }}/build/dlls/windows.ui/x86_64-windows/windows.ui.dll
           retention-days: 7
           if-no-files-found: error
 
