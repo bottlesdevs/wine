@@ -89,7 +89,7 @@ permissions:
 env:
   WINE_VERSION: '11.0'
   LLVM_TOOLS_VERSION: '1:22.1.8~++20260714014902+ca7933e47d3a-1~exp1~20260714135019.80'
-  REVISION: '41-experimental'
+  REVISION: '42-experimental'
   RELEASE_CODENAME: 'Windows Escape'
   WINE_TKG_COMMIT: '04ddf86c96817d2f8bb45aefc04c9ad3871ca740'
   VALVE_WINE_TAG: 'experimental-wine-bleeding-edge-11.0-428201-20260904-pdf1645-w0509a0-dd7ac25-v35bdee'
@@ -106,12 +106,16 @@ env:
 
     This is a Wine TKG build based on Valve's Wine (experimental bleeding edge) source code.
 
-    Soda 11.0-41 Experimental, codenamed Windows Escape, fixes a crash in Word and Excel during startup, reproduced with Eagle Tracing enabled. It remains a prerelease.
+    Soda 11.0-42 Experimental, codenamed Windows Escape, fixes startup hangs, window layering and missing interface parts in Office. It remains a prerelease.
 
-    - Fixed registry change notifications overwriting the caller's stack after returning, which crashed Office at startup.
-    - Fixed programs failing to start while the previous Wine session was closing.
-    - Fixed Eagle recording the wrong image for programs that exit quickly.
-    - Eagle now records the stack addresses removed before a call to a null address.
+    - Fixed Office hanging at startup when a window is painted while it moves.
+    - Fixed parts of Office staying above dialogs and other applications.
+    - Fixed the black strip around maximized Office windows.
+    - Fixed Excel crashing when a formula refers to other cells.
+    - Fixed missing sheet tabs in Excel and missing slide thumbnails in PowerPoint.
+    - Fixed cut or missing characters in the Office interface.
+    - Popup windows now open in the same position as on Windows.
+    - Removed the unused WinRT HTTP code and the grace period licensing patch.
 
     Office 365 testers can report their results in [issue #500](https://github.com/bottlesdevs/programs/issues/500).
 
