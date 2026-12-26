@@ -8,21 +8,10 @@
      LONG ref;
  };
  
-@@ -12250,6 +12251,7 @@
-         if (impl->context) ID2D1DeviceContext_Release( impl->context );
-         ID2D1Device_Release( impl->device );
-         ICompositor_Release( impl->compositor );
-+        drawing_surface_unlock_device( impl );
-         ICompositionGraphicsDevice_Release( impl->graphics_device );
-         free( impl );
+@@ -12237,6 +12238,22 @@
      }
-@@ -12475,6 +12477,40 @@
-     return S_OK;
  }
  
-+static HRESULT drawing_surface_update_tiles( struct composition_drawing_surface *surface );
-+static HRESULT drawing_surface_publish_bitmap( struct composition_drawing_surface *surface );
-+
 +/* only one surface of a graphics device can be drawn at a time */
 +static BOOL drawing_surface_lock_device( struct composition_drawing_surface *surface )
 +{
@@ -38,6 +27,24 @@
 +
 +    InterlockedCompareExchangePointer( &device->updating, NULL, surface );
 +}
++
+ static ULONG WINAPI composition_drawing_surface_Release( ICompositionDrawingSurface *iface )
+ {
+     struct composition_drawing_surface *impl = impl_from_ICompositionDrawingSurface( iface );
+@@ -12250,6 +12267,7 @@
+         if (impl->context) ID2D1DeviceContext_Release( impl->context );
+         ID2D1Device_Release( impl->device );
+         ICompositor_Release( impl->compositor );
++        drawing_surface_unlock_device( impl );
+         ICompositionGraphicsDevice_Release( impl->graphics_device );
+         free( impl );
+     }
+@@ -12475,6 +12493,24 @@
+     return S_OK;
+ }
+ 
++static HRESULT drawing_surface_update_tiles( struct composition_drawing_surface *surface );
++static HRESULT drawing_surface_publish_bitmap( struct composition_drawing_surface *surface );
 +
 +/* a new update on the same surface also ends the previous one */
 +static HRESULT drawing_surface_finish_update( struct composition_drawing_surface *surface )
