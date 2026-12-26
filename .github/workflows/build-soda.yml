@@ -883,7 +883,7 @@ jobs:
           mkdir "$work/build"
           for patch in "$GITHUB_WORKSPACE"/wine-tkg-userpatches/*.mypatch; do
             git -C "$work/source" apply --exclude='include/msvcrt/*' \
-              --include='dlls/windows.ui/*' --include='dlls/winex11.drv/*' --include='include/*' "$patch"
+              --include='dlls/windows.ui/*' --include='dlls/winex11.drv/*' --include='dlls/win32u/*' --include='include/*' "$patch"
           done > "$work/build/patches.log" 2>&1
           (
             cd "$work/source"
