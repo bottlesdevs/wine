@@ -1,0 +1,369 @@
+--- a/dlls/winex11.drv/bitblt.c
++++ b/dlls/winex11.drv/bitblt.c
+@@ -1852,7 +1852,7 @@ static BOOL x11drv_surface_flush( struct window_surface *window_surface, const R
+ 
+ #ifdef HAVE_LIBXSHAPE
+         if (!shape_bits)
+-            set_window_surface_shape( window_surface->hwnd, surface->window, None, 0, 0 );
++            set_window_surface_shape( surface->window, None, 0, 0 );
+         else
+         {
+             struct gdi_image_bits bits = {.ptr = (void *)shape_bits};
+@@ -1861,18 +1861,18 @@ static BOOL x11drv_surface_flush( struct window_surface *window_surface, const R
+ 
+             vis.depth = 1;
+             shape = create_pixmap_from_image( 0, &vis, shape_info, &bits, DIB_RGB_COLORS );
+-            set_window_surface_shape( window_surface->hwnd, surface->window, shape, surface->x_offset, surface->y_offset );
++            set_window_surface_shape( surface->window, shape, surface->x_offset, surface->y_offset );
+         }
+ #endif /* HAVE_LIBXSHAPE */
+     }
+ 
+-    reveal = prepare_window_surface_flush( window_surface->hwnd, surface->window, ximage, dirty );
++    reveal = prepare_window_surface_flush( surface->window, ximage, dirty );
+     if (!put_shm_image( ximage, &surface->image->shminfo, surface->window, surface->gc, &rect, dirty ))
+         XPutImage( gdi_display, surface->window, surface->gc, ximage, dirty->left,
+                    dirty->top, rect.left + dirty->left, rect.top + dirty->top,
+                    dirty->right - dirty->left, dirty->bottom - dirty->top );
+ 
+-    if (reveal) reveal_window_after_surface_flush( window_surface->hwnd, surface->window );
++    if (reveal) reveal_window_after_surface_flush( surface->window );
+     XFlush( gdi_display );
+ 
+     return TRUE;
+--- a/dlls/winex11.drv/event.c
++++ b/dlls/winex11.drv/event.c
+@@ -652,7 +652,7 @@ static void set_input_focus( struct x11drv_win_data *data )
+     DWORD timestamp;
+ 
+     if (!data->whole_window) return;
+-    if (data->reveal_on_surface_flush) return;
++    if (is_window_staged( data->whole_window )) return;
+ 
+     if (EVENT_x11_time_to_win32_time(0))
+         /* ICCCM says don't use CurrentTime, so try to use last message time if possible */
+--- a/dlls/winex11.drv/window.c
++++ b/dlls/winex11.drv/window.c
+@@ -26,6 +26,7 @@
+ 
+ #include "config.h"
+ 
++#include <limits.h>
+ #include <stdarg.h>
+ #include <stdlib.h>
+ #include <stdio.h>
+@@ -731,16 +732,127 @@ static void sync_window_region( struct x11drv_win_data *data, HRGN win_region )
+ }
+ 
+ 
++/* State that a surface flush shares with the window. A flush can run with the user lock held, so it cannot
++ * take the window data, whose owner may be waiting for the user lock. Only X11 calls are safe under the mutex. */
++struct window_flush_state
++{
++    struct list entry;
++    Window window;
++    Pixmap shape;        /* shape of the surface content */
++    POINT shape_offset;
++    RECT clip;           /* area that the ancestors of a child window leave visible */
++    BOOL clipped;
++    BOOL staged;         /* reveal the window after its contents are painted */
++};
++
++static struct list window_flush_states = LIST_INIT( window_flush_states );
++static pthread_mutex_t window_flush_mutex = PTHREAD_MUTEX_INITIALIZER;
++
++static struct window_flush_state *find_window_flush_state( Window window )
++{
++    struct window_flush_state *state;
++
++    LIST_FOR_EACH_ENTRY( state, &window_flush_states, struct window_flush_state, entry )
++        if (state->window == window) return state;
++    return NULL;
++}
++
++static void create_window_flush_state( Window window )
++{
++    struct window_flush_state *state;
++
++    if (!(state = calloc( 1, sizeof(*state) ))) return;
++    state->window = window;
++    pthread_mutex_lock( &window_flush_mutex );
++    list_add_head( &window_flush_states, &state->entry );
++    pthread_mutex_unlock( &window_flush_mutex );
++}
++
++static void destroy_window_flush_state( Window window )
++{
++    struct window_flush_state *state;
++
++    pthread_mutex_lock( &window_flush_mutex );
++    if ((state = find_window_flush_state( window ))) list_remove( &state->entry );
++    pthread_mutex_unlock( &window_flush_mutex );
++    if (!state) return;
++    if (state->shape) XFreePixmap( gdi_display, state->shape );
++    free( state );
++}
++
++#ifdef HAVE_LIBXSHAPE
++static void apply_window_flush_shape( const struct window_flush_state *state )
++{
++    XRectangle rect;
++
++    XShapeCombineMask( gdi_display, state->window, ShapeBounding, state->shape_offset.x, state->shape_offset.y,
++                       state->shape, ShapeSet );
++    if (!state->clipped) return;
++    rect.x = max( min( state->clip.left, SHRT_MAX ), SHRT_MIN );
++    rect.y = max( min( state->clip.top, SHRT_MAX ), SHRT_MIN );
++    rect.width = max( min( state->clip.right - rect.x, USHRT_MAX ), 0 );
++    rect.height = max( min( state->clip.bottom - rect.y, USHRT_MAX ), 0 );
++    XShapeCombineRectangles( gdi_display, state->window, ShapeBounding, 0, 0, &rect,
++                             rect.width && rect.height ? 1 : 0, ShapeIntersect, YXBanded );
++}
++#endif
++
++void set_window_surface_shape( Window window, Pixmap shape, int x, int y )
++{
++#ifdef HAVE_LIBXSHAPE
++    struct window_flush_state *state;
++    Pixmap previous = shape;
++
++    pthread_mutex_lock( &window_flush_mutex );
++    if ((state = find_window_flush_state( window )))
++    {
++        previous = state->shape;
++        state->shape = shape;
++        state->shape_offset.x = x;
++        state->shape_offset.y = y;
++        apply_window_flush_shape( state );
++    }
++    else XShapeCombineMask( gdi_display, window, ShapeBounding, x, y, shape, ShapeSet );
++    pthread_mutex_unlock( &window_flush_mutex );
++    if (previous) XFreePixmap( gdi_display, previous );
++#endif
++}
++
++static BOOL set_window_staged( Window window, BOOL staged )
++{
++    struct window_flush_state *state;
++    BOOL previous = FALSE;
++
++    pthread_mutex_lock( &window_flush_mutex );
++    if ((state = find_window_flush_state( window )))
++    {
++        previous = state->staged;
++        state->staged = staged;
++    }
++    pthread_mutex_unlock( &window_flush_mutex );
++    return previous;
++}
++
++BOOL is_window_staged( Window window )
++{
++    struct window_flush_state *state;
++    BOOL staged;
++
++    pthread_mutex_lock( &window_flush_mutex );
++    staged = (state = find_window_flush_state( window )) && state->staged;
++    pthread_mutex_unlock( &window_flush_mutex );
++    return staged;
++}
++
+ static void sync_layered_child_shape( struct x11drv_win_data *data )
+ {
+ #ifdef HAVE_LIBXSHAPE
+     HWND parent = NtUserGetAncestor( data->hwnd, GA_PARENT );
+     UINT dpi = NtUserGetWinMonitorDpi( data->hwnd, MDT_RAW_DPI );
+     RECT bounds = data->rects.visible, rect;
+-    RGNDATA *region_data;
+-    HRGN region;
++    BOOL clipped = parent && parent != NtUserGetDesktopWindow();
++    struct window_flush_state *state;
+ 
+-    if (!parent || parent == NtUserGetDesktopWindow()) return;
+     OffsetRect( &bounds, -bounds.left, -bounds.top );
+     while (parent && parent != NtUserGetDesktopWindow())
+     {
+@@ -755,38 +867,14 @@ static void sync_layered_child_shape( struct x11drv_win_data *data )
+         }
+         parent = NtUserGetAncestor( parent, GA_PARENT );
+     }
+-    if (!(region = NtGdiCreateRectRgn( bounds.left, bounds.top, bounds.right, bounds.bottom ))) return;
+-    if ((region_data = X11DRV_GetRegionData( region, 0 )))
++    pthread_mutex_lock( &window_flush_mutex );
++    if ((state = find_window_flush_state( data->whole_window )) && (clipped || state->clipped))
+     {
+-        XShapeCombineMask( gdi_display, data->whole_window, ShapeBounding,
+-                           data->surface_shape_offset.x, data->surface_shape_offset.y, data->surface_shape, ShapeSet );
+-        XShapeCombineRectangles( gdi_display, data->whole_window, ShapeBounding, 0, 0,
+-                                 (XRectangle *)region_data->Buffer, region_data->rdh.nCount, ShapeIntersect, YXBanded );
+-        free( region_data );
+-    }
+-    NtGdiDeleteObjectApp( region );
+-#endif
+-}
+-
+-void set_window_surface_shape( HWND hwnd, Window window, Pixmap shape, int x, int y )
+-{
+-#ifdef HAVE_LIBXSHAPE
+-    struct x11drv_win_data *data = get_win_data( hwnd );
+-    HWND parent = NtUserGetAncestor( hwnd, GA_PARENT );
+-
+-    if (data && data->whole_window == window && parent && parent != NtUserGetDesktopWindow())
+-    {
+-        if (data->surface_shape) XFreePixmap( gdi_display, data->surface_shape );
+-        data->surface_shape = shape;
+-        data->surface_shape_offset.x = x;
+-        data->surface_shape_offset.y = y;
+-        sync_layered_child_shape( data );
+-        release_win_data( data );
+-        return;
++        state->clip = bounds;
++        state->clipped = clipped;
++        apply_window_flush_shape( state );
+     }
+-    release_win_data( data );
+-    XShapeCombineMask( gdi_display, window, ShapeBounding, x, y, shape, ShapeSet );
+-    if (shape) XFreePixmap( gdi_display, shape );
++    pthread_mutex_unlock( &window_flush_mutex );
+ #endif
+ }
+ 
+@@ -1710,7 +1798,7 @@ static void window_set_config( struct x11drv_win_data *data, RECT rect, BOOL abo
+         changes.stack_mode = Below;
+         mask |= CWStackMode;
+     }
+-    else if (above && !data->reveal_on_surface_flush)
++    else if (above && !is_window_staged( data->whole_window ))
+     {
+         changes.stack_mode = Above;
+         mask |= CWStackMode;
+@@ -2026,33 +2114,17 @@ static BOOL surface_image_has_content( XImage *image, const RECT *dirty )
+     return FALSE;
+ }
+ 
+-BOOL prepare_window_surface_flush( HWND hwnd, Window window, XImage *image, const RECT *dirty )
++BOOL prepare_window_surface_flush( Window window, XImage *image, const RECT *dirty )
+ {
+-    struct x11drv_win_data *data;
+-    BOOL reveal = FALSE;
+-
+-    if (!(data = get_win_data( hwnd ))) return FALSE;
+-    if (data->whole_window == window && data->reveal_on_surface_flush)
+-    {
+-        XLowerWindow( gdi_display, window );
+-        reveal = surface_image_has_content( image, dirty );
+-    }
+-    release_win_data( data );
+-    return reveal;
++    if (!is_window_staged( window )) return FALSE;
++    XLowerWindow( gdi_display, window );
++    return surface_image_has_content( image, dirty );
+ }
+ 
+-void reveal_window_after_surface_flush( HWND hwnd, Window window )
++void reveal_window_after_surface_flush( Window window )
+ {
+-    struct x11drv_win_data *data;
+-
+     XSync( gdi_display, False );
+-    if (!(data = get_win_data( hwnd ))) return;
+-    if (data->whole_window == window && data->reveal_on_surface_flush)
+-    {
+-        data->reveal_on_surface_flush = FALSE;
+-        XRaiseWindow( gdi_display, window );
+-    }
+-    release_win_data( data );
++    if (set_window_staged( window, FALSE )) XRaiseWindow( gdi_display, window );
+ }
+ 
+ static void window_set_managed( struct x11drv_win_data *data, BOOL new_managed )
+@@ -2965,6 +3037,7 @@ static void create_whole_window( struct x11drv_win_data *data )
+                                         data->vis.visual, mask, &attr );
+     if (!data->whole_window) goto done;
+     set_wine_allow_flip( data->whole_window, 0 );
++    create_window_flush_state( data->whole_window );
+ 
+     SetRect( &data->current_state.rect, pos.x, pos.y, pos.x + cx, pos.y + cy );
+     data->pending_state.rect = data->current_state.rect;
+@@ -2984,6 +3057,7 @@ static void create_whole_window( struct x11drv_win_data *data )
+     sync_window_text( data->display, data->whole_window, text );
+ 
+     /* set the window region */
++    sync_layered_child_shape( data );
+     if (IsRectEmpty( &data->rects.window )) sync_empty_window_shape( data, NULL );
+     else if (win_rgn) sync_window_region( data, win_rgn );
+ 
+@@ -3017,14 +3091,13 @@ static void destroy_whole_window( struct x11drv_win_data *data, BOOL already_des
+         if (!already_destroyed) detach_client_window( data, data->client_window );
+         else if (data->client_window) client_window_events_disable( data, data->client_window );
+         XDeleteContext( data->display, data->whole_window, winContext );
++        destroy_window_flush_state( data->whole_window );
+         if (!already_destroyed)
+         {
+             XSync( gdi_display, False ); /* make sure XReparentWindow requests have completed before destroying whole_window */
+             XDestroyWindow( data->display, data->whole_window );
+         }
+     }
+-    if (data->surface_shape) XFreePixmap( gdi_display, data->surface_shape );
+-    data->surface_shape = None;
+     if (data->whole_colormap) XFreeColormap( data->display, data->whole_colormap );
+     data->whole_window = data->client_window = 0;
+     data->whole_colormap = 0;
+@@ -4047,7 +4120,7 @@ void X11DRV_WindowPosChanged( HWND hwnd, HWND insert_after, HWND owner_hint, UIN
+ #endif
+     }
+ 
+-    if (data->layered && (new_style & WS_CHILD)) sync_layered_child_shape( data );
++    if (data->layered) sync_layered_child_shape( data );
+     desired_state = get_desired_wm_state( new_style, new_rects );
+     if (data->pending_state.wm_state == WithdrawnState && surface && desired_state == NormalState &&
+         is_office_popup( hwnd ) && (new_style & WS_POPUP) && (ex_style & WS_EX_TOOLWINDOW) &&
+@@ -4055,13 +4128,10 @@ void X11DRV_WindowPosChanged( HWND hwnd, HWND insert_after, HWND owner_hint, UIN
+         new_rects->window.right - new_rects->window.left < 800 &&
+         new_rects->window.bottom - new_rects->window.top < 500)
+     {
+-        data->reveal_on_surface_flush = TRUE;
++        set_window_staged( data->whole_window, TRUE );
+         stage_office_popup = TRUE;
+     }
+-    else if (desired_state != NormalState && data->reveal_on_surface_flush)
+-    {
+-        data->reveal_on_surface_flush = FALSE;
+-    }
++    else if (desired_state != NormalState) set_window_staged( data->whole_window, FALSE );
+     window_set_wm_state( data, desired_state, activate );
+     if (stage_office_popup)
+     {
+--- a/dlls/winex11.drv/x11drv.h
++++ b/dlls/winex11.drv/x11drv.h
+@@ -684,8 +684,6 @@ struct x11drv_win_data
+     HWND        hwnd;           /* hwnd that this private data belongs to */
+     Window      whole_window;   /* X window for the complete window */
+     Window      client_window;  /* X window for the client area */
+-    Pixmap      surface_shape;  /* unclipped shape for a layered child */
+-    POINT       surface_shape_offset;
+     struct window_rects rects;  /* window rects in monitor DPI, relative to parent client area */
+     struct host_window *parent; /* the host window parent, frame or embedder, NULL if root_window */
+     XIC         xic;            /* X input context */
+@@ -703,7 +701,6 @@ struct x11drv_win_data
+     UINT        is_resizable : 1; /* window is allowed to be resized by the window manager */
+     UINT        net_wm_state_hack : 1; /* hacking around KWin sticky fullscreen windows */
+     UINT        force_below_hack : 1; /* hacking fullscreen black window which is supposed to be order after another window */
+-    UINT        reveal_on_surface_flush : 1; /* reveal an Office popup after its contents are painted */
+     Window      embedder;       /* window id of embedder */
+     Pixmap         icon_pixmap;
+     Pixmap         icon_mask;
+@@ -732,9 +729,10 @@ extern Window X11DRV_get_whole_window( HWND hwnd );
+ extern Window get_dummy_parent(void);
+ 
+ extern void set_surface_window_rects( struct window_surface *window_surface, const struct window_rects *rects );
+-extern void set_window_surface_shape( HWND hwnd, Window window, Pixmap shape, int x, int y );
+-extern BOOL prepare_window_surface_flush( HWND hwnd, Window window, XImage *image, const RECT *dirty );
+-extern void reveal_window_after_surface_flush( HWND hwnd, Window window );
++extern void set_window_surface_shape( Window window, Pixmap shape, int x, int y );
++extern BOOL prepare_window_surface_flush( Window window, XImage *image, const RECT *dirty );
++extern void reveal_window_after_surface_flush( Window window );
++extern BOOL is_window_staged( Window window );
+ extern BOOL window_is_reparenting( HWND hwnd );
+ extern BOOL window_should_take_focus( HWND hwnd, Time time );
+ extern BOOL window_has_pending_wm_state( HWND hwnd, UINT state );
