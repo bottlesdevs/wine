@@ -36,7 +36,14 @@
  
      if (alpha_bits == -1)
      {
-@@ -1873,6 +1887,8 @@ static BOOL x11drv_surface_flush( struct window_surface *window_surface, const R
+@@ -1867,12 +1881,15 @@ static BOOL x11drv_surface_flush( struct window_surface *window_surface, const R
+     }
+ 
+     reveal = prepare_window_surface_flush( surface->window, ximage, dirty );
++    XSetSubwindowMode( gdi_display, surface->gc, get_window_subwindow_mode( surface->window ) );
+     if (!put_shm_image( ximage, &surface->image->shminfo, surface->window, surface->gc, &rect, dirty ))
+         XPutImage( gdi_display, surface->window, surface->gc, ximage, dirty->left,
+                    dirty->top, rect.left + dirty->left, rect.top + dirty->top,
                     dirty->right - dirty->left, dirty->bottom - dirty->top );
  
      if (reveal) reveal_window_after_surface_flush( surface->window );
@@ -60,6 +67,40 @@
      set_window_parent( data, event->parent );
  
      if (!data->embedded)
+--- a/dlls/winex11.drv/init.c
++++ b/dlls/winex11.drv/init.c
+@@ -321,6 +321,7 @@ struct x11drv_client_surface
+     HDC hdc_src;
+     HDC hdc_dst;
+     BOOL other_process;
++    int subwindow_mode;
+ };
+ 
+ static struct x11drv_client_surface *impl_from_client_surface( struct client_surface *client )
+@@ -475,6 +476,7 @@ static void X11DRV_client_surface_present( struct client_surface *client, HDC hd
+     RECT rect_dst, rect;
+     Drawable window;
+     HRGN region;
++    int mode;
+ 
+     client_surface_update_geometry( hwnd, surface );
+     client_surface_update_offscreen( hwnd, surface );
+@@ -523,8 +525,13 @@ static void X11DRV_client_surface_present( struct client_surface *client, HDC hd
+         release_win_data( data );
+     }
+ 
+-    if (get_dc_drawable( surface->hdc_dst, &rect ) != window || !EqualRect( &rect, &rect_dst ))
+-        set_dc_drawable( surface->hdc_dst, window, &rect_dst, IncludeInferiors );
++    mode = get_window_subwindow_mode( window );
++    if (get_dc_drawable( surface->hdc_dst, &rect ) != window || !EqualRect( &rect, &rect_dst ) ||
++        surface->subwindow_mode != mode)
++    {
++        set_dc_drawable( surface->hdc_dst, window, &rect_dst, mode );
++        surface->subwindow_mode = mode;
++    }
+     if (region) NtGdiExtSelectClipRgn( surface->hdc_dst, region, RGN_COPY );
+ 
+     NtGdiStretchBlt( surface->hdc_dst, 0, 0, rect_dst.right - rect_dst.left, rect_dst.bottom - rect_dst.top,
 --- a/dlls/winex11.drv/mouse.c
 +++ b/dlls/winex11.drv/mouse.c
 @@ -587,6 +587,7 @@ static void map_event_coords( HWND hwnd, Window window, Window event_root, int x
@@ -113,7 +154,7 @@
      pthread_mutex_lock( &window_flush_mutex );
      list_add_head( &window_flush_states, &state->entry );
      pthread_mutex_unlock( &window_flush_mutex );
-@@ -818,6 +821,60 @@ void set_window_surface_shape( Window window, Pixmap shape, int x, int y )
+@@ -818,6 +821,77 @@ void set_window_surface_shape( Window window, Pixmap shape, int x, int y )
  #endif
  }
  
@@ -171,10 +212,27 @@
 +    return ret;
 +}
 +
++/* Get the mode for painting on a window without covering the layered children inside it. */
++int get_window_subwindow_mode( Window window )
++{
++    struct window_flush_state *state;
++    int mode = IncludeInferiors;
++
++    pthread_mutex_lock( &window_flush_mutex );
++    LIST_FOR_EACH_ENTRY( state, &window_flush_states, struct window_flush_state, entry )
++    {
++        if (state->parent != window) continue;
++        mode = ClipByChildren;
++        break;
++    }
++    pthread_mutex_unlock( &window_flush_mutex );
++    return mode;
++}
++
  static BOOL set_window_staged( Window window, BOOL staged )
  {
      struct window_flush_state *state;
-@@ -1706,13 +1763,46 @@ static void window_set_net_wm_state( struct x11drv_win_data *data, UINT new_stat
+@@ -1706,13 +1780,46 @@ static void window_set_net_wm_state( struct x11drv_win_data *data, UINT new_stat
                       32, PropModeReplace, (unsigned char *)&net_wm_bypass_compositor, 1 );
  }
  
@@ -225,7 +283,7 @@
      return rect;
  }
  
-@@ -2682,6 +2772,41 @@ void make_window_embedded( struct x11drv_win_data *data )
+@@ -2682,6 +2789,41 @@ void make_window_embedded( struct x11drv_win_data *data )
  }
  
  
@@ -267,7 +325,7 @@
  /***********************************************************************
   *		sync_window_position
   *
-@@ -2696,7 +2821,10 @@ static void sync_window_position( struct x11drv_win_data *data, UINT swp_flags,
+@@ -2696,7 +2838,10 @@ static void sync_window_position( struct x11drv_win_data *data, UINT swp_flags,
  
      if (data->managed && ((style & WS_MINIMIZE) || data->desired_state.wm_state == IconicState)) return;
  
@@ -279,7 +337,7 @@
      {
          /* find window that this one must be after */
          HWND prev = NtUserGetWindowRelative( data->hwnd, GW_HWNDPREV );
-@@ -2718,7 +2846,7 @@ static void sync_window_position( struct x11drv_win_data *data, UINT swp_flags,
+@@ -2718,7 +2863,7 @@ static void sync_window_position( struct x11drv_win_data *data, UINT swp_flags,
      if (data->is_offscreen) OffsetRect( &new_rect, window_rect.left - old_rects->window.left,
                                          window_rect.top - old_rects->window.top );
  
@@ -288,7 +346,7 @@
  }
  
  
-@@ -2893,6 +3021,7 @@ void attach_client_window( struct x11drv_win_data *data, Window client_window )
+@@ -2893,6 +3038,7 @@ void attach_client_window( struct x11drv_win_data *data, Window client_window )
          client_window_events_enable( data, client_window );
          XReparentWindow( gdi_display, client_window, data->whole_window, data->rects.client.left - data->rects.visible.left,
                           data->rects.client.top - data->rects.visible.top );
@@ -296,7 +354,7 @@
      }
  
      set_wine_allow_flip( client_window, 1 );
-@@ -2959,6 +3088,7 @@ Window create_client_window( HWND hwnd, RECT client_rect, const XVisualInfo *vis
+@@ -2959,6 +3105,7 @@ Window create_client_window( HWND hwnd, RECT client_rect, const XVisualInfo *vis
      if (data->client_window)
      {
          set_wine_allow_flip( data->client_window, !!data->whole_window );
@@ -304,7 +362,7 @@
          XMapWindow( gdi_display, data->client_window );
          XFlush( gdi_display ); /* make sure client_window is created for XSelectInput */
          if (data->whole_window) client_window_events_enable( data, data->client_window );
-@@ -3030,7 +3160,7 @@ static void create_whole_window( struct x11drv_win_data *data )
+@@ -3030,7 +3177,7 @@ static void create_whole_window( struct x11drv_win_data *data )
      if (!(cy = data->rects.visible.bottom - data->rects.visible.top)) cy = 1;
      else if (cy > 65535) cy = 65535;
  
@@ -313,7 +371,7 @@
      pos = virtual_screen_to_root( rect.left, rect.top );
      data->whole_window = XCreateWindow( data->display, root_window, pos.x, pos.y,
                                          cx, cy, 0, data->vis.depth, InputOutput,
-@@ -3043,6 +3173,8 @@ static void create_whole_window( struct x11drv_win_data *data )
+@@ -3043,6 +3190,8 @@ static void create_whole_window( struct x11drv_win_data *data )
      data->pending_state.rect = data->current_state.rect;
      data->desired_state.rect = data->current_state.rect;
  
@@ -322,7 +380,7 @@
      x11drv_xinput2_enable( data->display, data->whole_window );
      set_initial_wm_hints( data->display, data->whole_window );
      set_wm_hints( data );
-@@ -3073,6 +3205,22 @@ done:
+@@ -3073,6 +3222,22 @@ done:
  }
  
  
@@ -345,7 +403,7 @@
  /**********************************************************************
   *		destroy_whole_window
   *
-@@ -3094,6 +3242,7 @@ static void destroy_whole_window( struct x11drv_win_data *data, BOOL already_des
+@@ -3094,6 +3259,7 @@ static void destroy_whole_window( struct x11drv_win_data *data, BOOL already_des
          destroy_window_flush_state( data->whole_window );
          if (!already_destroyed)
          {
@@ -353,7 +411,7 @@
              XSync( gdi_display, False ); /* make sure XReparentWindow requests have completed before destroying whole_window */
              XDestroyWindow( data->display, data->whole_window );
          }
-@@ -3158,8 +3307,9 @@ void set_window_visual( struct x11drv_win_data *data, const XVisualInfo *vis, BO
+@@ -3158,8 +3324,9 @@ void set_window_visual( struct x11drv_win_data *data, const XVisualInfo *vis, BO
      destroy_whole_window( data, FALSE );
      data->vis = *vis;
      create_whole_window( data );
@@ -364,7 +422,7 @@
  }
  
  
-@@ -3782,6 +3932,7 @@ void X11DRV_SetParent( HWND hwnd, HWND parent, HWND old_parent )
+@@ -3782,6 +3949,7 @@ void X11DRV_SetParent( HWND hwnd, HWND parent, HWND old_parent )
      }
      else  /* new top level window */
      {
@@ -372,7 +430,7 @@
          create_whole_window( data );
      }
  done:
-@@ -3960,42 +4111,82 @@ static Window get_layered_stack_window( Display *display, HWND hwnd )
+@@ -3960,42 +4128,82 @@ static Window get_layered_stack_window( Display *display, HWND hwnd )
      return None;
  }
  
@@ -472,7 +530,7 @@
  
  /***********************************************************************
   *		WindowPosChanged   (X11DRV.@)
-@@ -4007,7 +4198,7 @@ void X11DRV_WindowPosChanged( HWND hwnd, HWND insert_after, HWND owner_hint, UIN
+@@ -4007,7 +4215,7 @@ void X11DRV_WindowPosChanged( HWND hwnd, HWND insert_after, HWND owner_hint, UIN
      UINT ex_style = NtUserGetWindowLongW( hwnd, GWL_EXSTYLE ), new_style = NtUserGetWindowLongW( hwnd, GWL_STYLE );
      UINT desired_state;
      struct window_rects old_rects;
@@ -481,7 +539,7 @@
      BOOL activate = !(swp_flags & SWP_NOACTIVATE);
      BOOL fullscreen = !!(swp_flags & WINE_SWP_FULLSCREEN);
  
-@@ -4145,6 +4336,9 @@ void X11DRV_WindowPosChanged( HWND hwnd, HWND insert_after, HWND owner_hint, UIN
+@@ -4145,6 +4353,9 @@ void X11DRV_WindowPosChanged( HWND hwnd, HWND insert_after, HWND owner_hint, UIN
          update_net_wm_states( data );
      }
  
@@ -491,7 +549,7 @@
      /* if window was fullscreen and is being hidden, release cursor clipping */
      was_fullscreen &= data->desired_state.wm_state != NormalState;
  
-@@ -4152,6 +4346,7 @@ void X11DRV_WindowPosChanged( HWND hwnd, HWND insert_after, HWND owner_hint, UIN
+@@ -4152,6 +4363,7 @@ void X11DRV_WindowPosChanged( HWND hwnd, HWND insert_after, HWND owner_hint, UIN
      release_win_data( data );
  
      if (update_children) sync_layered_children( hwnd, repaint_children );
@@ -501,12 +559,13 @@
      if (was_fullscreen) NtUserClipCursor( NULL );
 --- a/dlls/winex11.drv/x11drv.h
 +++ b/dlls/winex11.drv/x11drv.h
-@@ -730,6 +730,8 @@ extern Window get_dummy_parent(void);
+@@ -730,6 +730,9 @@ extern Window get_dummy_parent(void);
  
  extern void set_surface_window_rects( struct window_surface *window_surface, const struct window_rects *rects );
  extern void set_window_surface_shape( Window window, Pixmap shape, int x, int y );
 +extern BOOL set_window_translucent( Window window );
 +extern BOOL is_window_translucent( Window window );
++extern int get_window_subwindow_mode( Window window );
  extern BOOL prepare_window_surface_flush( Window window, XImage *image, const RECT *dirty );
  extern void reveal_window_after_surface_flush( Window window );
  extern BOOL is_window_staged( Window window );
