@@ -52,6 +52,12 @@ class BuildProvenance(unittest.TestCase):
         self.assertIsNone(identity['dirty'])
         self.assertEqual(identity['files']['fixture.c'], provenance.digest(self.source / 'fixture.c'))
 
+    def test_slow_source_is_not_reported_as_a_missing_revision(self):
+        expired = subprocess.TimeoutExpired('git', 120)
+        with patch.object(provenance.subprocess, 'check_output', side_effect=expired):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                provenance.source_identity(self.source)
+
     def test_source_symlinks_record_targets_without_reading_them(self):
         outside = self.root / 'outside'
         outside.write_bytes(b'owned external fixture')

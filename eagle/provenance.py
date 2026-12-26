@@ -25,11 +25,11 @@ def digest(path):
 def source_identity(source):
     source = Path(source).resolve(strict=True)
     try:
-        revision = subprocess.check_output(['git', '-C', str(source), 'rev-parse', 'HEAD'], stderr=subprocess.DEVNULL, text=True, timeout=10).strip()
-        dirty = bool(subprocess.check_output(['git', '-C', str(source), 'status', '--porcelain', '--untracked-files=normal'], text=True, timeout=10))
-        names = subprocess.check_output(['git', '-C', str(source), 'ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', '.'], timeout=10).decode().split('\0')
+        revision = subprocess.check_output(['git', '-C', str(source), 'rev-parse', 'HEAD'], stderr=subprocess.DEVNULL, text=True, timeout=120).strip()
+        dirty = bool(subprocess.check_output(['git', '-C', str(source), 'status', '--porcelain', '--untracked-files=normal'], text=True, timeout=120))
+        names = subprocess.check_output(['git', '-C', str(source), 'ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', '.'], timeout=120).decode().split('\0')
         paths = [source / name for name in names if name]
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.CalledProcessError):
         revision, dirty = None, None
         paths = [path for path in source.rglob('*') if '.git' not in path.relative_to(source).parts and '__pycache__' not in path.parts and path.suffix != '.pyc']
     files, links = {}, {}
