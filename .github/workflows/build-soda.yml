@@ -3771,6 +3771,7 @@ jobs:
               "export-fixture$bits.dll" | tr -d '\r' | tee "$work/exports$bits.log"
             grep -Fx 'failures=0' "$work/exports$bits.log"
           done
+          env -u GH_TOKEN -u GITHUB_TOKEN python3 .github/tests/test-server-shutdown-connect.py "$runner_dir/bin/wine"
 
       - uses: actions/upload-artifact@v7
         if: always() && env.REGISTRY_WORK != ''
@@ -4792,6 +4793,7 @@ jobs:
               "export-fixture$bits.dll" | tr -d '\r' | tee "$work/exports$bits.log"
             grep -Fx 'failures=0' "$work/exports$bits.log"
           done
+          env -u GH_TOKEN -u GITHUB_TOKEN python3 .github/tests/test-server-shutdown-connect.py "$runner_dir/bin/wine"
 
       - uses: actions/upload-artifact@v7
         if: always() && env.REGISTRY_WORK != ''

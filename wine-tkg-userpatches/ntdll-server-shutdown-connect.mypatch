@@ -1,0 +1,38 @@
+Connect to a new server when the previous one exits before accepting the client.
+
+--- a/dlls/ntdll/unix/server.c
++++ b/dlls/ntdll/unix/server.c
+@@ -1406,6 +1406,23 @@
+ 
+ 
+ /***********************************************************************
++ *           server_accepted
++ *
++ * Check that the server sent its first message, without consuming it.
++ */
++static BOOL server_accepted( int s )
++{
++    char dummy;
++    int ret;
++
++    do ret = recv( s, &dummy, 1, MSG_PEEK );
++    while (ret == -1 && errno == EINTR);
++    if (ret == -1 && errno != ECONNRESET && errno != EPIPE) fatal_perror( "recv" );
++    return ret > 0;
++}
++
++
++/***********************************************************************
+  *           server_connect
+  *
+  * Attempt to connect to an existing server socket.
+@@ -1468,7 +1485,8 @@
+             setsockopt( s, SOL_SOCKET, SO_PASSCRED, &enable, sizeof(enable) );
+         }
+ #endif
+-        if (connect( s, (struct sockaddr *)&addr, slen ) != -1)
++        /* a server that is shutting down can close the socket before accepting us */
++        if (connect( s, (struct sockaddr *)&addr, slen ) != -1 && server_accepted( s ))
+         {
+             fchdir( initial_cwd );  /* switch back to the starting directory */
+             fcntl( s, F_SETFD, FD_CLOEXEC );
