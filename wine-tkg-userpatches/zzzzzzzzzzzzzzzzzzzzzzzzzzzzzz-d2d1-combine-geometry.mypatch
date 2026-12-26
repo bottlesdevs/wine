@@ -1,6 +1,65 @@
 --- a/dlls/d2d1/geometry.c
 +++ b/dlls/d2d1/geometry.c
-@@ -4216,6 +4216,479 @@ HRESULT d2d_geometry_create_dashed(ID2D1Geometry *geometry, const struct d2d_str
+@@ -29,6 +29,9 @@ WINE_DEFAULT_DEBUG_CHANNEL(d2d);
+ 
+ #define D2D_FP_EPS (1.0f / (1 << FLT_MANT_DIG))
+ 
++/* Every level divides the error by four, more of them only add points that a float cannot tell apart. */
++#define D2D_FLATTEN_MAX_DEPTH 12
++
+ static const D2D1_MATRIX_3X2_F identity =
+ {{{
+     1.0f, 0.0f,
+@@ -3709,7 +3712,7 @@ static HRESULT STDMETHODCALLTYPE d2d_path_geometry_CompareWithGeometry(ID2D1Path
+ }
+ 
+ static void d2d_geometry_flatten_cubic(ID2D1SimplifiedGeometrySink *sink, const D2D1_POINT_2F *p0,
+-        const D2D1_BEZIER_SEGMENT *b, float tolerance)
++        const D2D1_BEZIER_SEGMENT *b, float tolerance, unsigned int depth)
+ {
+     D2D1_BEZIER_SEGMENT b0, b1;
+     D2D1_POINT_2F q;
+@@ -3731,7 +3734,7 @@ static void d2d_geometry_flatten_cubic(ID2D1SimplifiedGeometrySink *sink, const
+     d2d_point_lerp(&q, &b->point1, &b->point3, 0.5f);
+     d2d_point_subtract(&q, &b->point2, &q);
+     d += fabsf(q.x) + fabsf(q.y);
+-    if (d < tolerance)
++    if (d < tolerance || depth == D2D_FLATTEN_MAX_DEPTH)
+     {
+         ID2D1SimplifiedGeometrySink_AddLines(sink, &b->point3, 1);
+         return;
+@@ -3747,9 +3750,9 @@ static void d2d_geometry_flatten_cubic(ID2D1SimplifiedGeometrySink *sink, const
+     d2d_point_lerp(&b0.point2, &b0.point1, &q, 0.5f);
+     d2d_point_lerp(&b0.point3, &b0.point2, &b1.point1, 0.5f);
+ 
+-    d2d_geometry_flatten_cubic(sink, p0, &b0, tolerance);
++    d2d_geometry_flatten_cubic(sink, p0, &b0, tolerance, depth + 1);
+     ID2D1SimplifiedGeometrySink_SetSegmentFlags(sink, D2D1_PATH_SEGMENT_FORCE_ROUND_LINE_JOIN);
+-    d2d_geometry_flatten_cubic(sink, &b0.point3, &b1, tolerance);
++    d2d_geometry_flatten_cubic(sink, &b0.point3, &b1, tolerance, depth + 1);
+     ID2D1SimplifiedGeometrySink_SetSegmentFlags(sink, D2D1_PATH_SEGMENT_NONE);
+ }
+ 
+@@ -3764,6 +3767,9 @@ static void d2d_figure_simplify(const struct d2d_figure *figure,
+     D2D1_FIGURE_END end;
+     D2D1_POINT_2F p;
+ 
++    if (tolerance <= 0.0f)
++        tolerance = D2D1_DEFAULT_FLATTENING_TOLERANCE;
++
+     for (i = 0; i < figure->vertex_count; ++i)
+     {
+         if (figure->vertex_types[i] == D2D_VERTEX_TYPE_NONE)
+@@ -3807,7 +3813,7 @@ static void d2d_figure_simplify(const struct d2d_figure *figure,
+                 }
+ 
+                 if (option == D2D1_GEOMETRY_SIMPLIFICATION_OPTION_LINES)
+-                    d2d_geometry_flatten_cubic(sink, &p, &b, tolerance);
++                    d2d_geometry_flatten_cubic(sink, &p, &b, tolerance, 0);
+                 else
+                     ID2D1SimplifiedGeometrySink_AddBeziers(sink, &b, 1);
+                 p = b.point3;
+@@ -4216,6 +4222,479 @@ HRESULT d2d_geometry_create_dashed(ID2D1Geometry *geometry, const struct d2d_str
      return hr;
  }
  
@@ -480,7 +539,7 @@
  static HRESULT d2d_geometry_tessellate(ID2D1Geometry *geometry, const D2D1_MATRIX_3X2_F *transform,
          float tolerance, ID2D1TessellationSink *sink)
  {
-@@ -4300,10 +4773,12 @@ static HRESULT STDMETHODCALLTYPE d2d_path_geometry_CombineWithGeometry(ID2D1Path
+@@ -4300,10 +4779,12 @@ static HRESULT STDMETHODCALLTYPE d2d_path_geometry_CombineWithGeometry(ID2D1Path
          ID2D1Geometry *geometry, D2D1_COMBINE_MODE combine_mode, const D2D1_MATRIX_3X2_F *transform,
          float tolerance, ID2D1SimplifiedGeometrySink *sink)
  {
@@ -495,7 +554,7 @@
  }
  
  static HRESULT STDMETHODCALLTYPE d2d_path_geometry_Outline(ID2D1PathGeometry1 *iface,
-@@ -4644,10 +5119,12 @@ static HRESULT STDMETHODCALLTYPE d2d_ellipse_geometry_CombineWithGeometry(ID2D1E
+@@ -4644,10 +5125,12 @@ static HRESULT STDMETHODCALLTYPE d2d_ellipse_geometry_CombineWithGeometry(ID2D1E
          ID2D1Geometry *geometry, D2D1_COMBINE_MODE combine_mode, const D2D1_MATRIX_3X2_F *transform,
          float tolerance, ID2D1SimplifiedGeometrySink *sink)
  {
@@ -510,7 +569,7 @@
  }
  
  static HRESULT STDMETHODCALLTYPE d2d_ellipse_geometry_Outline(ID2D1EllipseGeometry *iface,
-@@ -5054,10 +5531,12 @@ static HRESULT STDMETHODCALLTYPE d2d_rectangle_geometry_CombineWithGeometry(ID2D
+@@ -5054,10 +5537,12 @@ static HRESULT STDMETHODCALLTYPE d2d_rectangle_geometry_CombineWithGeometry(ID2D
          ID2D1Geometry *geometry, D2D1_COMBINE_MODE combine_mode, const D2D1_MATRIX_3X2_F *transform,
          float tolerance, ID2D1SimplifiedGeometrySink *sink)
  {
@@ -525,7 +584,7 @@
  }
  
  static HRESULT STDMETHODCALLTYPE d2d_rectangle_geometry_Outline(ID2D1RectangleGeometry *iface,
-@@ -5420,10 +5899,12 @@ static HRESULT STDMETHODCALLTYPE d2d_rounded_rectangle_geometry_CombineWithGeome
+@@ -5420,10 +5905,12 @@ static HRESULT STDMETHODCALLTYPE d2d_rounded_rectangle_geometry_CombineWithGeome
          ID2D1RoundedRectangleGeometry *iface, ID2D1Geometry *geometry, D2D1_COMBINE_MODE combine_mode,
          const D2D1_MATRIX_3X2_F *transform, float tolerance, ID2D1SimplifiedGeometrySink *sink)
  {
@@ -540,7 +599,7 @@
  }
  
  static HRESULT STDMETHODCALLTYPE d2d_rounded_rectangle_geometry_Outline(ID2D1RoundedRectangleGeometry *iface,
-@@ -5768,10 +6249,12 @@ static HRESULT STDMETHODCALLTYPE d2d_transformed_geometry_CombineWithGeometry(ID
+@@ -5768,10 +6255,12 @@ static HRESULT STDMETHODCALLTYPE d2d_transformed_geometry_CombineWithGeometry(ID
          ID2D1Geometry *geometry, D2D1_COMBINE_MODE combine_mode, const D2D1_MATRIX_3X2_F *transform,
          float tolerance, ID2D1SimplifiedGeometrySink *sink)
  {
@@ -555,7 +614,7 @@
  }
  
  static HRESULT STDMETHODCALLTYPE d2d_transformed_geometry_Outline(ID2D1TransformedGeometry *iface,
-@@ -6034,10 +6517,12 @@ static HRESULT STDMETHODCALLTYPE d2d_geometry_group_CombineWithGeometry(ID2D1Geo
+@@ -6034,10 +6523,12 @@ static HRESULT STDMETHODCALLTYPE d2d_geometry_group_CombineWithGeometry(ID2D1Geo
          ID2D1Geometry *geometry, D2D1_COMBINE_MODE combine_mode, const D2D1_MATRIX_3X2_F *transform,
          float tolerance, ID2D1SimplifiedGeometrySink *sink)
  {
