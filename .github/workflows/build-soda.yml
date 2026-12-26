@@ -879,7 +879,7 @@ jobs:
           mkdir "$work/build"
           for patch in "$GITHUB_WORKSPACE"/wine-tkg-userpatches/*.mypatch; do
             git -C "$work/source" apply --exclude='include/msvcrt/*' \
-              --include='dlls/windows.ui/*' --include='dlls/winex11.drv/*' --include='dlls/win32u/*' --include='dlls/d2d1/*' --include='dlls/user32/*' --include='dlls/sppc/*' --include='include/*' "$patch"
+              --include='dlls/windows.ui/*' --include='dlls/winex11.drv/*' --include='dlls/win32u/*' --include='dlls/d2d1/*' --include='dlls/user32/*' --include='dlls/sppc/*' --include='dlls/windows.web/*' --include='include/*' "$patch"
           done > "$work/build/patches.log" 2>&1
           (
             cd "$work/source"
@@ -891,11 +891,12 @@ jobs:
           (cd "$work/source" && autoreconf -f) > "$work/build/autoreconf.log" 2>&1
           cd "$work/build"
           CC='ccache gcc' "$work/source/configure" --enable-win64 --disable-tests > configure.log 2>&1
-          make -k -j2 dlls/windows.ui/x86_64-windows/windows.ui.dll dlls/d2d1/x86_64-windows/d2d1.dll dlls/user32/x86_64-windows/user32.dll dlls/sppc/x86_64-windows/sppc.dll > compile.log 2>&1
+          make -k -j2 dlls/windows.ui/x86_64-windows/windows.ui.dll dlls/d2d1/x86_64-windows/d2d1.dll dlls/user32/x86_64-windows/user32.dll dlls/sppc/x86_64-windows/sppc.dll dlls/windows.web/x86_64-windows/windows.web.dll > compile.log 2>&1
           test -f dlls/windows.ui/x86_64-windows/windows.ui.dll
           test -f dlls/d2d1/x86_64-windows/d2d1.dll
           test -f dlls/user32/x86_64-windows/user32.dll
           test -f dlls/sppc/x86_64-windows/sppc.dll
+          test -f dlls/windows.web/x86_64-windows/windows.web.dll
           make -k -j2 dlls/winex11.drv/winex11.so > winex11.log 2>&1
           test -f dlls/winex11.drv/winex11.so
           ccache --show-stats > ccache.log
@@ -923,6 +924,7 @@ jobs:
             ${{ env.COMPOSITION_COMPILE_DIR }}/build/dlls/d2d1/x86_64-windows/d2d1.dll
             ${{ env.COMPOSITION_COMPILE_DIR }}/build/dlls/user32/x86_64-windows/user32.dll
             ${{ env.COMPOSITION_COMPILE_DIR }}/build/dlls/sppc/x86_64-windows/sppc.dll
+            ${{ env.COMPOSITION_COMPILE_DIR }}/build/dlls/windows.web/x86_64-windows/windows.web.dll
           retention-days: 7
           if-no-files-found: error
 
