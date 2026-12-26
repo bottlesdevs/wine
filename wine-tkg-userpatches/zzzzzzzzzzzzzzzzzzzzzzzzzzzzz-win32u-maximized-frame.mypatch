@@ -1,29 +1,47 @@
 --- a/dlls/win32u/window.c
 +++ b/dlls/win32u/window.c
-@@ -2103,6 +2103,22 @@ done:
+@@ -2103,6 +2103,40 @@ done:
  }
  
  
-+/* A maximized window extends its frame beyond the work area, on every side, to hide it.
-+ * Leave it out, as window managers fit the visible part of maximized windows in the work area. */
-+static void clip_maximized_frame( RECT *visible_rect, UINT style, UINT dpi )
++/* get the frame around a rect that is the same on every side, or 0 */
++static int get_hidden_frame( const RECT *window, const RECT *visible )
 +{
-+    RECT work;
++    int frame = visible->left - window->left;
++
++    if (visible->top - window->top != frame || window->right - visible->right != frame ||
++        window->bottom - visible->bottom != frame) return 0;
++    if (frame <= 0 || frame > get_system_metrics( SM_CXFRAME ) + get_system_metrics( SM_CXPADDEDBORDER )) return 0;
++    return frame;
++}
++
++/* A maximized window extends its frame beyond the work area, on every side, to hide it.
++ * Leave it out when the window draws its own title bar, as window managers fit the visible part of
++ * maximized windows in the work area. They can move the window to another place while it is maximized. */
++static void clip_maximized_frame( HWND hwnd, UINT style, struct window_rects *rects )
++{
++    UINT dpi = get_thread_dpi();
++    struct window_rects old_rects;
++    MONITORINFO info;
 +    int frame;
 +
-+    if ((style & (WS_CHILD | WS_MAXIMIZE | WS_MINIMIZE | WS_THICKFRAME)) != (WS_MAXIMIZE | WS_THICKFRAME)) return;
-+    work = monitor_info_from_rect( *visible_rect, dpi ).rcWork;
-+    frame = work.left - visible_rect->left;
-+    if (frame <= 0 || frame > get_system_metrics( SM_CXFRAME ) + get_system_metrics( SM_CXPADDEDBORDER )) return;
-+    if (work.top - visible_rect->top != frame || visible_rect->right - work.right != frame ||
-+        visible_rect->bottom - work.bottom != frame) return;
-+    *visible_rect = work;
++    if ((style & (WS_MAXIMIZE | WS_MINIMIZE | WS_THICKFRAME)) != (WS_MAXIMIZE | WS_THICKFRAME)) return;
++    if (!EqualRect( &rects->visible, &rects->window )) return;
++
++    info = monitor_info_from_rect( rects->window, dpi );
++    if (!(frame = get_hidden_frame( &rects->window, &info.rcWork )))
++    {
++        if (EqualRect( &rects->window, &info.rcWork ) || EqualRect( &rects->window, &info.rcMonitor )) return;
++        if (!get_window_rects( hwnd, COORDS_SCREEN, &old_rects, dpi )) return;
++        if (!(frame = get_hidden_frame( &old_rects.window, &old_rects.visible ))) return;
++    }
++    InflateRect( &rects->visible, -frame, -frame );
 +}
 +
  static RECT get_visible_rect( HWND hwnd, BOOL shaped, UINT style, UINT ex_style, const struct window_rects *rects )
  {
      UINT dpi = get_dpi_for_window( hwnd ), style_mask, ex_style_mask;
-@@ -2229,7 +2245,11 @@ static struct window_surface *get_window_surface( HWND hwnd, UINT swp_flags, BOO
+@@ -2229,7 +2263,11 @@ static struct window_surface *get_window_surface( HWND hwnd, UINT swp_flags, BOO
      else if (swp_flags & SWP_SHOWWINDOW) needs_surface = TRUE;
      else needs_surface = !!(style & WS_VISIBLE);
  
@@ -31,7 +49,7 @@
 +    if (!is_child)
 +    {
 +        rects->visible = get_visible_rect( hwnd, shaped, style, ex_style, rects );
-+        clip_maximized_frame( &rects->visible, style, get_thread_dpi() );
++        clip_maximized_frame( hwnd, style, rects );
 +    }
      if (!get_surface_rect( &rects->visible, surface_rect )) needs_surface = FALSE;
      if (!get_default_window_surface( hwnd, surface_rect, &new_surface )) return NULL;
