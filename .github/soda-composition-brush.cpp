@@ -1,0 +1,362 @@
+#include <windows.h>
+#include <roapi.h>
+#include <windows.ui.composition.h>
+#include <windows.ui.composition.core.h>
+#include <windows.ui.composition.desktop.h>
+#include <windows.ui.composition.interop.h>
+#include <DispatcherQueue.h>
+#include <d2d1_1.h>
+#include <d3d11.h>
+#include <wrl.h>
+#include <initializer_list>
+#include <stdio.h>
+
+using namespace ABI::Windows::UI::Composition;
+using namespace Microsoft::WRL;
+using ABI::Windows::Foundation::IClosable;
+using ABI::Windows::Foundation::TimeSpan;
+using ABI::Windows::Foundation::Numerics::Matrix3x2;
+using ABI::Windows::Foundation::Numerics::Vector2;
+
+static const int window_width = 128, window_height = 96;
+static bool failed;
+
+static void query(IUnknown *object, const char *name, REFIID iid)
+{
+    ComPtr<IUnknown> result;
+    HRESULT hr = object->QueryInterface(iid, reinterpret_cast<void **>(result.GetAddressOf()));
+    printf("case=%s hr=%#lx object=%d\n", name, hr, result != nullptr);
+}
+
+static bool same(IUnknown *first, IUnknown *second)
+{
+    ComPtr<IUnknown> left, right;
+    if (!first || !second) return first == second;
+    first->QueryInterface(IID_PPV_ARGS(left.GetAddressOf()));
+    second->QueryInterface(IID_PPV_ARGS(right.GetAddressOf()));
+    return left.Get() == right.Get();
+}
+
+static void pump(DWORD milliseconds)
+{
+    ULONGLONG end = GetTickCount64() + milliseconds;
+    MSG message;
+
+    do
+    {
+        while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE))
+        {
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+        MsgWaitForMultipleObjects(0, nullptr, FALSE, 10, QS_ALLINPUT);
+    } while (GetTickCount64() < end);
+}
+
+static bool capture(HWND window, DWORD *pixels)
+{
+    BITMAPINFO info = {};
+    POINT origin = {};
+    void *bits = nullptr;
+    bool result = false;
+
+    if (!ClientToScreen(window, &origin)) return false;
+    info.bmiHeader.biSize = sizeof(info.bmiHeader);
+    info.bmiHeader.biWidth = window_width;
+    info.bmiHeader.biHeight = -window_height;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    HDC screen = GetDC(nullptr);
+    HDC memory = CreateCompatibleDC(screen);
+    HBITMAP bitmap = CreateDIBSection(memory, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (bitmap)
+    {
+        HGDIOBJ previous = SelectObject(memory, bitmap);
+        result = BitBlt(memory, 0, 0, window_width, window_height, screen, origin.x, origin.y, SRCCOPY) != 0;
+        GdiFlush();
+        memcpy(pixels, bits, window_width * window_height * sizeof(*pixels));
+        SelectObject(memory, previous);
+        DeleteObject(bitmap);
+    }
+    DeleteDC(memory);
+    ReleaseDC(nullptr, screen);
+    return result;
+}
+
+static HRESULT animate(ICompositor *compositor, ICompositionSurfaceBrush *brush, const WCHAR *property, FLOAT value)
+{
+    ComPtr<IScalarKeyFrameAnimation> scalar;
+    ComPtr<IKeyFrameAnimation> key_frame;
+    ComPtr<ICompositionAnimation> animation;
+    ComPtr<ICompositionObject> object;
+    HSTRING name = nullptr;
+    HRESULT hr = compositor->CreateScalarKeyFrameAnimation(scalar.GetAddressOf());
+
+    if (SUCCEEDED(hr)) hr = scalar->InsertKeyFrame(1.0f, value);
+    if (SUCCEEDED(hr)) hr = scalar.As(&key_frame);
+    if (SUCCEEDED(hr)) hr = key_frame->put_Duration(TimeSpan{10000});
+    if (SUCCEEDED(hr)) hr = scalar.As(&animation);
+    if (SUCCEEDED(hr)) hr = ComPtr<ICompositionSurfaceBrush>(brush).As(&object);
+    if (SUCCEEDED(hr)) hr = WindowsCreateString(property, static_cast<UINT32>(wcslen(property)), &name);
+    if (SUCCEEDED(hr)) hr = object->StartAnimation(name, animation.Get());
+    WindowsDeleteString(name);
+    return hr;
+}
+
+/* Four 16x12 blocks: red and blue above green and black. */
+static HRESULT create_surface(ICompositor *compositor, ICompositionSurface **result)
+{
+    static const D2D1_COLOR_F colors[] = {{1, 0, 0, 1}, {0, 0, 1, 1}, {0, 1, 0, 1}, {0, 0, 0, 1}};
+    ComPtr<ICompositorInterop> interop;
+    ComPtr<ICompositionGraphicsDevice> graphics;
+    ComPtr<ICompositionDrawingSurface> surface;
+    ComPtr<ICompositionDrawingSurfaceInterop> drawing;
+    ComPtr<ID2D1DeviceContext> context;
+    ComPtr<ID2D1Device> d2d;
+    ComPtr<ID3D11Device> d3d;
+    ComPtr<IDXGIDevice> dxgi;
+    POINT offset = {};
+    HRESULT hr = ComPtr<ICompositor>(compositor).As(&interop);
+
+    if (SUCCEEDED(hr)) hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+            nullptr, 0, D3D11_SDK_VERSION, d3d.GetAddressOf(), nullptr, nullptr);
+    if (SUCCEEDED(hr)) hr = d3d.As(&dxgi);
+    if (SUCCEEDED(hr)) hr = D2D1CreateDevice(dxgi.Get(), nullptr, d2d.GetAddressOf());
+    if (SUCCEEDED(hr)) hr = interop->CreateGraphicsDevice(d2d.Get(), graphics.GetAddressOf());
+    if (SUCCEEDED(hr)) hr = graphics->CreateDrawingSurface({32.0f, 24.0f},
+            ABI::Windows::Graphics::DirectX::DirectXPixelFormat_B8G8R8A8UIntNormalized,
+            ABI::Windows::Graphics::DirectX::DirectXAlphaMode_Premultiplied, surface.GetAddressOf());
+    if (SUCCEEDED(hr)) hr = surface.As(&drawing);
+    if (SUCCEEDED(hr)) hr = drawing->BeginDraw(nullptr, IID_PPV_ARGS(context.GetAddressOf()), &offset);
+    if (FAILED(hr)) return hr;
+    context->SetTransform(D2D1::Matrix3x2F::Translation(static_cast<FLOAT>(offset.x), static_cast<FLOAT>(offset.y)));
+    for (int i = 0; i < 4; ++i)
+    {
+        const FLOAT left = i % 2 * 16.0f, top = i / 2 * 12.0f;
+        ComPtr<ID2D1SolidColorBrush> brush;
+        if (FAILED(hr = context->CreateSolidColorBrush(colors[i], brush.GetAddressOf()))) break;
+        context->FillRectangle(D2D1::RectF(left, top, left + 16.0f, top + 12.0f), brush.Get());
+    }
+    context.Reset();
+    HRESULT end = drawing->EndDraw();
+    if (SUCCEEDED(hr)) hr = end;
+    return SUCCEEDED(hr) ? surface.CopyTo(result) : hr;
+}
+
+static void object_state(ICompositor *compositor)
+{
+    ComPtr<ICompositionSurfaceBrush> brush;
+    ComPtr<ICompositionSurfaceBrush2> brush2;
+    ComPtr<IClosable> closable;
+    ComPtr<IUnknown> identity;
+    Vector2 vector = {-1, -1};
+    Matrix3x2 matrix = {};
+    FLOAT value = -1;
+    HRESULT hr = compositor->CreateSurfaceBrush(brush.GetAddressOf());
+
+    printf("case=create-brush hr=%#lx object=%d\n", hr, brush != nullptr);
+    if (!brush) return;
+    query(brush.Get(), "brush-second", __uuidof(ICompositionSurfaceBrush2));
+    query(brush.Get(), "brush-third", __uuidof(ICompositionSurfaceBrush3));
+    if (FAILED(brush.As(&brush2))) return;
+    printf("case=brush-identity same=%d\n", same(brush.Get(), brush2.Get()));
+    hr = brush2->get_AnchorPoint(&vector);
+    printf("case=brush-anchor hr=%#lx value=%g,%g\n", hr, vector.X, vector.Y);
+    hr = brush2->get_CenterPoint(&vector);
+    printf("case=brush-center hr=%#lx value=%g,%g\n", hr, vector.X, vector.Y);
+    hr = brush2->get_Offset(&vector);
+    printf("case=brush-offset hr=%#lx value=%g,%g\n", hr, vector.X, vector.Y);
+    hr = brush2->get_Scale(&vector);
+    printf("case=brush-scale hr=%#lx value=%g,%g\n", hr, vector.X, vector.Y);
+    hr = brush2->get_RotationAngle(&value);
+    printf("case=brush-angle hr=%#lx value=%g\n", hr, value);
+    hr = brush2->get_TransformMatrix(&matrix);
+    printf("case=brush-matrix hr=%#lx value=%g,%g,%g,%g,%g,%g\n", hr, matrix.M11, matrix.M12,
+            matrix.M21, matrix.M22, matrix.M31, matrix.M32);
+    hr = brush2->put_RotationAngleInDegrees(90.0f);
+    brush2->get_RotationAngle(&value);
+    printf("case=brush-degrees-set hr=%#lx value=%.4f\n", hr, value);
+    hr = brush2->put_RotationAngle(1.0f);
+    brush2->get_RotationAngleInDegrees(&value);
+    printf("case=brush-radians-set hr=%#lx value=%.3f\n", hr, value);
+    hr = brush2->put_Offset({-4.5f, 3});
+    brush2->get_Offset(&vector);
+    printf("case=brush-offset-set hr=%#lx value=%g,%g\n", hr, vector.X, vector.Y);
+    for (const WCHAR *property : {L"Offset.X", L"Scale.Y", L"RotationAngle", L"HorizontalAlignmentRatio", L"Missing"})
+        printf("case=animate-property name=%ls hr=%#lx\n", property, animate(compositor, brush.Get(), property, 1.0f));
+    if (FAILED(brush.As(&closable))) return;
+    hr = closable->Close();
+    printf("case=closed-close hr=%#lx\n", hr);
+    hr = brush2->get_Offset(&vector);
+    printf("case=closed-offset hr=%#lx\n", hr);
+    hr = brush2->put_Offset({1, 1});
+    printf("case=closed-offset-set hr=%#lx\n", hr);
+}
+
+/* The visual covers 30,20 to 70,50. */
+static void show_area(const char *scene, const DWORD *pixels)
+{
+    int left = window_width, top = window_height, right = 0, bottom = 0, count = 0;
+
+    for (int y = 0; y < window_height; ++y)
+        for (int x = 0; x < window_width; ++x)
+        {
+            if ((pixels[y * window_width + x] & 0xffffff) == 0xffffff) continue;
+            left = min(left, x);
+            top = min(top, y);
+            right = max(right, x + 1);
+            bottom = max(bottom, y + 1);
+            ++count;
+        }
+    if (!count) left = top = 0;
+    printf("case=render-%s area=%d,%d,%d,%d count=%d", scene, left, top, right, bottom, count);
+    for (int y = 23; y < 50; y += 8)
+        for (int x = 34; x < 70; x += 8) printf(" %06lx", pixels[y * window_width + x] & 0xffffff);
+    printf("\n");
+}
+
+static bool render(ICompositor *compositor, Core::ICompositorController *controller,
+        ICompositionSurface *surface, HWND window)
+{
+    static const Matrix3x2 identity = {1, 0, 0, 1, 0, 0}, double_x = {2, 0, 0, 1, 0, 0}, turn = {0, 1, -1, 0, 24, 0};
+    static const CompositionStretch none = CompositionStretch_None, fill = CompositionStretch_Fill,
+            uniform = CompositionStretch_Uniform;
+    static const struct
+    {
+        const char *name;
+        CompositionStretch stretch;
+        FLOAT alignment;
+        Vector2 anchor, center, offset, scale;
+        FLOAT degrees;
+        Matrix3x2 matrix;
+        const WCHAR *property;
+        FLOAT value;
+    }
+    scenes[] =
+    {
+        {"plain", none, 0, {}, {}, {}, {1, 1}, 0, identity, nullptr, 0},
+        {"centered", none, 0.5f, {}, {}, {}, {1, 1}, 0, identity, nullptr, 0},
+        {"fill", fill, 0, {}, {}, {}, {1, 1}, 0, identity, nullptr, 0},
+        {"offset", none, 0, {}, {}, {4, 2}, {1, 1}, 0, identity, nullptr, 0},
+        {"offset-negative", none, 0, {}, {}, {-8, -6}, {1, 1}, 0, identity, nullptr, 0},
+        {"offset-out", none, 0, {}, {}, {20, 0}, {1, 1}, 0, identity, nullptr, 0},
+        {"offset-centered", none, 0.5f, {}, {}, {4, 2}, {1, 1}, 0, identity, nullptr, 0},
+        {"offset-fill", fill, 0, {}, {}, {-10, 6}, {1, 1}, 0, identity, nullptr, 0},
+        {"offset-uniform", uniform, 0.5f, {}, {}, {4, -2}, {1, 1}, 0, identity, nullptr, 0},
+        {"anchor", none, 0, {0.25f, 0.5f}, {}, {}, {1, 1}, 0, identity, nullptr, 0},
+        {"anchor-fill", fill, 0, {0.25f, 0.5f}, {}, {}, {1, 1}, 0, identity, nullptr, 0},
+        {"anchor-centered", none, 0.5f, {0.25f, 0.5f}, {}, {}, {1, 1}, 0, identity, nullptr, 0},
+        {"scale", none, 0, {}, {}, {}, {0.5f, 1}, 0, identity, nullptr, 0},
+        {"scale-center", none, 0, {}, {16, 12}, {}, {0.5f, 0.5f}, 0, identity, nullptr, 0},
+        {"scale-center-aligned", none, 0.5f, {}, {16, 12}, {}, {0.5f, 0.5f}, 0, identity, nullptr, 0},
+        {"scale-aligned", none, 0.5f, {}, {}, {}, {0.5f, 0.5f}, 0, identity, nullptr, 0},
+        {"scale-offset", none, 0, {}, {}, {8, 4}, {0.5f, 1}, 0, identity, nullptr, 0},
+        {"scale-anchor", none, 0, {0.25f, 0.5f}, {16, 12}, {}, {0.5f, 0.5f}, 0, identity, nullptr, 0},
+        {"rotate", none, 0, {}, {16, 12}, {}, {1, 1}, 90, identity, nullptr, 0},
+        {"rotate-scale", none, 0, {}, {16, 12}, {}, {0.5f, 1}, 90, identity, nullptr, 0},
+        {"rotate-anchor", none, 0, {0.25f, 0.5f}, {16, 12}, {}, {1, 1}, 90, identity, nullptr, 0},
+        {"rotate-fill", fill, 0, {}, {20, 15}, {}, {1, 1}, 90, identity, nullptr, 0},
+        {"matrix", none, 0, {}, {}, {}, {1, 1}, 0, double_x, nullptr, 0},
+        {"matrix-offset", none, 0, {}, {}, {4, 2}, {1, 1}, 0, double_x, nullptr, 0},
+        {"matrix-aligned", none, 0.5f, {}, {}, {}, {0.5f, 1}, 0, double_x, nullptr, 0},
+        {"matrix-center", none, 0, {}, {8, 4}, {}, {0.5f, 1}, 0, turn, nullptr, 0},
+        {"matrix-anchor", none, 0, {0.25f, 0.5f}, {}, {}, {0.5f, 1}, 0, turn, nullptr, 0},
+        {"matrix-singular", none, 0, {}, {}, {}, {0, 1}, 0, identity, nullptr, 0},
+        {"animated-offset", none, 0, {}, {}, {}, {1, 1}, 0, identity, L"Offset.X", 6},
+        {"animated-scale", none, 0, {}, {}, {}, {1, 1}, 0, identity, L"Scale.Y", 0.5f},
+        {"animated-angle", none, 0, {}, {16, 12}, {}, {1, 1}, 0, identity, L"RotationAngleInDegrees", 90},
+    };
+    ComPtr<Desktop::ICompositorDesktopInterop> desktop;
+    ComPtr<Desktop::IDesktopWindowTarget> desktop_target;
+    ComPtr<ICompositionTarget> target;
+    static DWORD pixels[window_width * window_height];
+    bool success = false;
+
+    if (FAILED(ComPtr<ICompositor>(compositor).As(&desktop)) ||
+            FAILED(desktop->CreateDesktopWindowTarget(window, TRUE, desktop_target.GetAddressOf())) ||
+            FAILED(desktop_target.As(&target))) return false;
+    for (const auto &scene : scenes)
+    {
+        ComPtr<IContainerVisual> root;
+        ComPtr<IVisual> root_visual, visual;
+        ComPtr<IVisualCollection> children;
+        ComPtr<ISpriteVisual> sprite;
+        ComPtr<ICompositionSurfaceBrush> brush;
+        ComPtr<ICompositionSurfaceBrush2> brush2;
+        ComPtr<ICompositionBrush> base;
+
+        if (FAILED(compositor->CreateContainerVisual(root.GetAddressOf())) || FAILED(root.As(&root_visual)) ||
+                FAILED(root->get_Children(children.GetAddressOf())) ||
+                FAILED(compositor->CreateSpriteVisual(sprite.GetAddressOf())) || FAILED(sprite.As(&visual)) ||
+                FAILED(compositor->CreateSurfaceBrushWithSurface(surface, brush.GetAddressOf())) ||
+                FAILED(brush.As(&brush2)) || FAILED(brush.As(&base)) || FAILED(brush->put_Stretch(scene.stretch)) ||
+                FAILED(brush->put_BitmapInterpolationMode(CompositionBitmapInterpolationMode_NearestNeighbor)) ||
+                FAILED(brush->put_HorizontalAlignmentRatio(scene.alignment)) ||
+                FAILED(brush->put_VerticalAlignmentRatio(scene.alignment)) ||
+                FAILED(brush2->put_AnchorPoint(scene.anchor)) || FAILED(brush2->put_CenterPoint(scene.center)) ||
+                FAILED(brush2->put_Offset(scene.offset)) || FAILED(brush2->put_Scale(scene.scale)) ||
+                FAILED(brush2->put_RotationAngleInDegrees(scene.degrees)) ||
+                FAILED(brush2->put_TransformMatrix(scene.matrix)) || FAILED(sprite->put_Brush(base.Get())) ||
+                FAILED(root_visual->put_Size({128.0f, 96.0f})) || FAILED(visual->put_Size({40.0f, 30.0f})) ||
+                FAILED(visual->put_Offset({30.0f, 20.0f, 0.0f})) || FAILED(children->InsertAtTop(visual.Get())) ||
+                FAILED(target->put_Root(root_visual.Get())) || FAILED(controller->Commit())) goto done;
+        if (scene.property)
+        {
+            HRESULT hr = animate(compositor, brush.Get(), scene.property, scene.value);
+            printf("case=animate-%s hr=%#lx\n", scene.name, hr);
+            if (FAILED(controller->Commit())) goto done;
+        }
+        pump(150);
+        if (!capture(window, pixels)) goto done;
+        show_area(scene.name, pixels);
+    }
+    success = true;
+
+done:
+    target->put_Root(nullptr);
+    controller->Commit();
+    return success;
+}
+
+int main()
+{
+    const WCHAR class_name[] = L"Windows.UI.Composition.Core.CompositorController";
+    HSTRING name = nullptr;
+    HRESULT hr;
+
+    setvbuf(stdout, nullptr, _IONBF, 0);
+    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+    if (FAILED(RoInitialize(RO_INIT_MULTITHREADED))) return 1;
+    {
+        DispatcherQueueOptions options = {sizeof(options), DQTYPE_THREAD_CURRENT, DQTAT_COM_NONE};
+        ComPtr<ABI::Windows::System::IDispatcherQueueController> queue;
+        ComPtr<IInspectable> instance;
+        ComPtr<Core::ICompositorController> controller;
+        ComPtr<ICompositor> compositor;
+        ComPtr<ICompositionSurface> surface;
+
+        hr = CreateDispatcherQueueController(options, queue.GetAddressOf());
+        if (SUCCEEDED(hr)) hr = WindowsCreateString(class_name, ARRAYSIZE(class_name) - 1, &name);
+        if (SUCCEEDED(hr)) hr = RoActivateInstance(name, instance.GetAddressOf());
+        WindowsDeleteString(name);
+        if (SUCCEEDED(hr)) hr = instance.As(&controller);
+        if (SUCCEEDED(hr)) hr = controller->get_Compositor(compositor.GetAddressOf());
+        if (SUCCEEDED(hr)) hr = create_surface(compositor.Get(), surface.GetAddressOf());
+        printf("case=compositor hr=%#lx\n", hr);
+        if (FAILED(hr)) return 1;
+        object_state(compositor.Get());
+
+        HWND window = CreateWindowExW(WS_EX_TOPMOST, L"STATIC", L"Composition brush control",
+                WS_POPUP | SS_WHITERECT, 20, 20, window_width, window_height, nullptr, nullptr,
+                GetModuleHandleW(nullptr), nullptr);
+        if (!window) return 1;
+        ShowWindow(window, SW_SHOWNOACTIVATE);
+        UpdateWindow(window);
+        pump(100);
+        if (!render(compositor.Get(), controller.Get(), surface.Get(), window)) failed = true;
+        printf("case=finished failed=%d\n", failed);
+        DestroyWindow(window);
+    }
+    RoUninitialize();
+    return failed;
+}

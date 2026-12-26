@@ -942,11 +942,13 @@ jobs:
           $source = Join-Path $env:GITHUB_WORKSPACE '.github/soda-composition-path.cpp'
           $shadow = Join-Path $env:GITHUB_WORKSPACE '.github/soda-composition-shadow.cpp'
           $clip = Join-Path $env:GITHUB_WORKSPACE '.github/soda-composition-clip.cpp'
+          $brush = Join-Path $env:GITHUB_WORKSPACE '.github/soda-composition-brush.cpp'
           @{
             revision = $env:GITHUB_SHA
             source_sha256 = (Get-FileHash -Algorithm SHA256 $source).Hash.ToLowerInvariant()
             shadow_sha256 = (Get-FileHash -Algorithm SHA256 $shadow).Hash.ToLowerInvariant()
             clip_sha256 = (Get-FileHash -Algorithm SHA256 $clip).Hash.ToLowerInvariant()
+            brush_sha256 = (Get-FileHash -Algorithm SHA256 $brush).Hash.ToLowerInvariant()
           } | ConvertTo-Json | Set-Content -Encoding utf8 (Join-Path $work 'source.json')
           $failed = $false
           foreach ($bits in @(64, 32)) {
@@ -963,6 +965,8 @@ jobs:
               "cl /nologo /W4 /WX /O2 /MT /EHsc /std:c++17 /TP `"$shadow`" /Fe:`"$(Join-Path $work "composition-shadow$bits.exe")`" /Fo:`"$(Join-Path $work "composition-shadow$bits.obj")`" /link runtimeobject.lib ole32.lib uuid.lib CoreMessaging.lib user32.lib gdi32.lib",
               'if errorlevel 1 exit /b %errorlevel%',
               "cl /nologo /W4 /WX /O2 /MT /EHsc /std:c++17 /TP `"$clip`" /Fe:`"$(Join-Path $work "composition-clip$bits.exe")`" /Fo:`"$(Join-Path $work "composition-clip$bits.obj")`" /link runtimeobject.lib ole32.lib uuid.lib d2d1.lib CoreMessaging.lib user32.lib gdi32.lib",
+              'if errorlevel 1 exit /b %errorlevel%',
+              "cl /nologo /W4 /WX /O2 /MT /EHsc /std:c++17 /TP `"$brush`" /Fe:`"$(Join-Path $work "composition-brush$bits.exe")`" /Fo:`"$(Join-Path $work "composition-brush$bits.obj")`" /link runtimeobject.lib ole32.lib uuid.lib d2d1.lib d3d11.lib CoreMessaging.lib user32.lib gdi32.lib",
               'exit /b %errorlevel%'
             ) | Set-Content -Encoding ascii $script
             & cmd.exe /d /c $script
@@ -972,6 +976,8 @@ jobs:
             & (Join-Path $work "composition-shadow$bits.exe") | Tee-Object -FilePath (Join-Path $work "composition-shadow$bits.log")
             if ($LASTEXITCODE -ne 0) { $failed = $true }
             & (Join-Path $work "composition-clip$bits.exe") | Tee-Object -FilePath (Join-Path $work "composition-clip$bits.log")
+            if ($LASTEXITCODE -ne 0) { $failed = $true }
+            & (Join-Path $work "composition-brush$bits.exe") | Tee-Object -FilePath (Join-Path $work "composition-brush$bits.log")
             if ($LASTEXITCODE -ne 0) { $failed = $true }
             $child = Start-Process -FilePath $exe -ArgumentList 'clear-path' -NoNewWindow -PassThru `
               -RedirectStandardOutput (Join-Path $work "composition-path$bits-clear.log")
@@ -2702,7 +2708,8 @@ jobs:
           native = Path(os.environ['PATH_NATIVE'])
           source = json.loads((native / 'source.json').read_text(encoding='utf-8-sig'))
           assert source['revision'] == os.environ['GITHUB_SHA']
-          for name, key in (('path', 'source_sha256'), ('shadow', 'shadow_sha256'), ('clip', 'clip_sha256')):
+          for name, key in (('path', 'source_sha256'), ('shadow', 'shadow_sha256'), ('clip', 'clip_sha256'),
+                            ('brush', 'brush_sha256')):
               expected = Path(os.environ['GITHUB_WORKSPACE'], f'.github/soda-composition-{name}.cpp').read_bytes()
               assert source[key] in (hashlib.sha256(expected).hexdigest(),
                   hashlib.sha256(expected.replace(b'\n', b'\r\n')).hexdigest())
@@ -2716,7 +2723,7 @@ jobs:
           xvfb-run -a bash "$GITHUB_WORKSPACE/.github/soda-test-desktop.sh" "$work/compositor.log" sh -ec '
             "$PATH_RUNNER/bin/wine" wineboot -u > "$PATH_RESULTS/wineboot.log" 2>&1
             for bits in 64 32; do
-              for name in path shadow clip; do
+              for name in path shadow clip brush; do
                 timeout 60 "$PATH_RUNNER/bin/wine" "$PATH_NATIVE/composition-$name$bits.exe" \
                   > "$PATH_RESULTS/composition-$name$bits.log" 2> "$PATH_RESULTS/composition-$name$bits.stderr"
               done
@@ -2752,7 +2759,7 @@ jobs:
               assert len([row for row in reference if row.startswith('case=path-render ')]) == 5
               assert actual == reference, (bits, [(a, b) for a, b in zip(actual, reference) if a != b], len(actual))
               comparisons[str(bits)] = {'rows': len(actual), 'pixel_scenes': 5, 'matches_windows': True}
-              for name in ('shadow', 'clip'):
+              for name in ('shadow', 'clip', 'brush'):
                   reference = records(native / f'composition-{name}{bits}.log')
                   actual = records(results / f'composition-{name}{bits}.log')
                   assert reference[-1] == 'case=finished failed=0', (name, bits, reference[-1:])
