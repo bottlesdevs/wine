@@ -873,7 +873,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends autoconf ccache flex bison gcc-mingw-w64-x86-64 \
             libx11-dev libxext-dev libxrender-dev libxrandr-dev libxi-dev libxfixes-dev libxcursor-dev \
             libxcomposite-dev libxinerama-dev libxxf86vm-dev libgl-dev libegl-dev \
-            libfreetype-dev libfontconfig-dev
+            libfreetype-dev libfontconfig-dev libvulkan-dev
           git clone --filter=blob:none --depth=1 --branch "$VALVE_WINE_TAG" https://github.com/ValveSoftware/wine.git "$work/source"
           test "$(git -C "$work/source" rev-parse HEAD)" = "$VALVE_WINE_COMMIT"
           mkdir "$work/build"
