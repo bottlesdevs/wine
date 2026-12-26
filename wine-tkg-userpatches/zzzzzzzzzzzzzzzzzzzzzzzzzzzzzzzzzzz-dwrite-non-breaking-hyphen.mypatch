@@ -1,0 +1,29 @@
+--- a/dlls/dwrite/opentype.c
++++ b/dlls/dwrite/opentype.c
+@@ -6042,6 +6042,17 @@
+     return !!(type & C3_DIACRITIC);
+ }
+ 
++/* Fonts often have the hyphen, but not its non-breaking variant. */
++static UINT16 opentype_get_nominal_glyph(const struct scriptshaping_context *context, unsigned int codepoint)
++{
++    const struct shaping_font_ops *font = context->cache->font;
++    UINT16 glyph = font->get_glyph(context->cache->context, codepoint);
++
++    if (!glyph && codepoint == 0x2011) glyph = font->get_glyph(context->cache->context, 0x2010);
++    if (!glyph && codepoint == 0x2011) glyph = font->get_glyph(context->cache->context, '-');
++    return glyph;
++}
++
+ static void opentype_get_nominal_glyphs(struct scriptshaping_context *context, const struct shaping_features *features)
+ {
+     unsigned int rtlm_mask = shaping_features_get_mask(features, DWRITE_MAKE_OPENTYPE_TAG('r','t','l','m'), NULL);
+@@ -6081,7 +6092,7 @@
+             codepoint = context->u.subst.digits[codepoint - '0'];
+ 
+         context->glyph_infos[g].codepoint = codepoint;
+-        context->u.buffer.glyphs[g] = font->get_glyph(context->cache->context, codepoint);
++        context->u.buffer.glyphs[g] = opentype_get_nominal_glyph(context, codepoint);
+         context->u.buffer.glyph_props[g].justification = SCRIPT_JUSTIFY_CHARACTER;
+         opentype_set_subst_glyph_props(context, g);
+         if (opentype_is_default_ignorable(codepoint))
