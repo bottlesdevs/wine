@@ -884,7 +884,7 @@ jobs:
           mkdir "$work/build"
           for patch in "$GITHUB_WORKSPACE"/wine-tkg-userpatches/*.mypatch; do
             git -C "$work/source" apply --exclude='include/msvcrt/*' \
-              --include='dlls/windows.ui/*' --include='dlls/winex11.drv/*' --include='dlls/win32u/*' --include='include/*' "$patch"
+              --include='dlls/windows.ui/*' --include='dlls/winex11.drv/*' --include='dlls/win32u/*' --include='dlls/d2d1/*' --include='include/*' "$patch"
           done > "$work/build/patches.log" 2>&1
           (
             cd "$work/source"
@@ -896,9 +896,10 @@ jobs:
           (cd "$work/source" && autoreconf -f) > "$work/build/autoreconf.log" 2>&1
           cd "$work/build"
           CC='ccache gcc' "$work/source/configure" --enable-win64 --disable-tests > configure.log 2>&1
-          make -k -j2 dlls/windows.ui/x86_64-windows/windows.ui.dll > compile.log 2>&1
+          make -k -j2 dlls/windows.ui/x86_64-windows/windows.ui.dll dlls/d2d1/x86_64-windows/d2d1.dll > compile.log 2>&1
           test -f dlls/windows.ui/x86_64-windows/windows.ui.dll
-          make -k -j2 dlls/winex11.drv/winex11.so dlls/win32u/win32u.so > winex11.log 2>&1
+          test -f dlls/d2d1/x86_64-windows/d2d1.dll
+          make -k -j2 dlls/winex11.drv/winex11.so > winex11.log 2>&1
           test -f dlls/winex11.drv/winex11.so
           ccache --show-stats > ccache.log
 
@@ -922,7 +923,7 @@ jobs:
             ${{ env.COMPOSITION_COMPILE_DIR }}/build/include/windows.ui.composition.h
             ${{ env.COMPOSITION_COMPILE_DIR }}/build/dlls/windows.ui/x86_64-windows/windows.ui.dll
             ${{ env.COMPOSITION_COMPILE_DIR }}/build/dlls/winex11.drv/winex11.so
-            ${{ env.COMPOSITION_COMPILE_DIR }}/build/dlls/win32u/win32u.so
+            ${{ env.COMPOSITION_COMPILE_DIR }}/build/dlls/d2d1/x86_64-windows/d2d1.dll
           retention-days: 7
           if-no-files-found: error
 
@@ -1950,6 +1951,21 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             & $exe | Tee-Object -FilePath (Join-Path $work "dashes$bits.log")
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $exe = Join-Path $work "combine$bits.exe"
+            $obj = Join-Path $work "combine$bits.obj"
+            $source = Join-Path $env:GITHUB_WORKSPACE '.github/soda-d2d-combine-smoke.cpp'
+            @(
+              '@echo off',
+              "call `"$vcvars`" $target",
+              'if errorlevel 1 exit /b %errorlevel%',
+              "cl /nologo /W3 /O2 /EHsc `"$source`" /Fe:`"$exe`" /Fo:`"$obj`" /link d2d1.lib ole32.lib uuid.lib",
+              'exit /b %errorlevel%'
+            ) | Set-Content -Encoding ascii $script
+            & cmd.exe /d /c $script
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & $exe | Tee-Object -FilePath (Join-Path $work "combine$bits.log")
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $source = Join-Path $env:GITHUB_WORKSPACE '.github/soda-d2d-scaled-dashes.cpp'
           }
 
       - uses: actions/upload-artifact@v7
@@ -3297,6 +3313,12 @@ jobs:
             "$runner_dir/bin/wine" "$smoke_dir/scaled$bits.exe" \
               | tr -d '\r' | tee "$smoke_dir/scaled$bits.log"
             grep -E '^SCALED_DASH_RESULT checks=[1-9][0-9]* failures=0$' "$smoke_dir/scaled$bits.log"
+            "$compiler" "$GITHUB_WORKSPACE/.github/soda-d2d-combine-smoke.cpp" \
+              -O2 -Wall -Wextra -static-libgcc -static-libstdc++ \
+              -ld2d1 -lole32 -luuid -o "$smoke_dir/combine$bits.exe"
+            "$runner_dir/bin/wine" "$smoke_dir/combine$bits.exe" \
+              | tr -d '\r' | tee "$smoke_dir/combine$bits.log"
+            grep -Fx 'Direct2D geometry combination: 0 failures' "$smoke_dir/combine$bits.log"
           done
           "$runner_dir/bin/wineserver" -w
 
