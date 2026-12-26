@@ -875,13 +875,15 @@ jobs:
           export TMPDIR="$work" TMP="$work" TEMP="$work"
           echo "COMPOSITION_COMPILE_DIR=$work" >> "$GITHUB_ENV"
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends autoconf ccache flex bison gcc-mingw-w64-x86-64
+          sudo apt-get install -y --no-install-recommends autoconf ccache flex bison gcc-mingw-w64-x86-64 \
+            libx11-dev libxext-dev libxrender-dev libxrandr-dev libxi-dev libxfixes-dev libxcursor-dev \
+            libxcomposite-dev libxinerama-dev libxxf86vm-dev libgl-dev libegl-dev
           git clone --filter=blob:none --depth=1 --branch "$VALVE_WINE_TAG" https://github.com/ValveSoftware/wine.git "$work/source"
           test "$(git -C "$work/source" rev-parse HEAD)" = "$VALVE_WINE_COMMIT"
           mkdir "$work/build"
           for patch in "$GITHUB_WORKSPACE"/wine-tkg-userpatches/*.mypatch; do
             git -C "$work/source" apply --exclude='include/msvcrt/*' \
-              --include='dlls/windows.ui/*' --include='include/*' "$patch"
+              --include='dlls/windows.ui/*' --include='dlls/winex11.drv/*' --include='include/*' "$patch"
           done > "$work/build/patches.log" 2>&1
           (
             cd "$work/source"
@@ -892,9 +894,11 @@ jobs:
           ) > "$work/build/generated.log" 2>&1
           (cd "$work/source" && autoreconf -f) > "$work/build/autoreconf.log" 2>&1
           cd "$work/build"
-          CC='ccache gcc' "$work/source/configure" --enable-win64 --disable-tests --without-x --without-freetype > configure.log 2>&1
+          CC='ccache gcc' "$work/source/configure" --enable-win64 --disable-tests --without-freetype > configure.log 2>&1
           make -k -j2 dlls/windows.ui/x86_64-windows/windows.ui.dll > compile.log 2>&1
           test -f dlls/windows.ui/x86_64-windows/windows.ui.dll
+          make -k -j2 dlls/winex11.drv/winex11.so > winex11.log 2>&1
+          test -f dlls/winex11.drv/winex11.so
           ccache --show-stats > ccache.log
 
       - name: record Composition compiler cache
@@ -916,6 +920,7 @@ jobs:
             ${{ env.COMPOSITION_COMPILE_DIR }}/build/config.status
             ${{ env.COMPOSITION_COMPILE_DIR }}/build/include/windows.ui.composition.h
             ${{ env.COMPOSITION_COMPILE_DIR }}/build/dlls/windows.ui/x86_64-windows/windows.ui.dll
+            ${{ env.COMPOSITION_COMPILE_DIR }}/build/dlls/winex11.drv/winex11.so
           retention-days: 7
           if-no-files-found: error
 
