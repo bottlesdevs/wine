@@ -23,11 +23,16 @@
  static RECT get_visible_rect( HWND hwnd, BOOL shaped, UINT style, UINT ex_style, const struct window_rects *rects )
  {
      UINT dpi = get_dpi_for_window( hwnd ), style_mask, ex_style_mask;
-@@ -2120,6 +2136,7 @@ static RECT get_visible_rect( HWND hwnd, BOOL shaped, UINT style, UINT ex_style,
-     visible_rect.bottom -= rect.bottom;
-     if (visible_rect.top >= visible_rect.bottom) visible_rect.bottom = visible_rect.top + 1;
-     if (visible_rect.left >= visible_rect.right) visible_rect.right = visible_rect.left + 1;
-+    clip_maximized_frame( &visible_rect, style, get_thread_dpi() );
+@@ -2229,7 +2245,11 @@ static struct window_surface *get_window_surface( HWND hwnd, UINT swp_flags, BOO
+     else if (swp_flags & SWP_SHOWWINDOW) needs_surface = TRUE;
+     else needs_surface = !!(style & WS_VISIBLE);
  
-     TRACE( "hwnd %p, rects %s, style %#x, ex_style %#x -> visible_rect %s\n", hwnd,
-            debugstr_window_rects( rects ), style, ex_style, wine_dbgstr_rect( &visible_rect ) );
+-    if (!is_child) rects->visible = get_visible_rect( hwnd, shaped, style, ex_style, rects );
++    if (!is_child)
++    {
++        rects->visible = get_visible_rect( hwnd, shaped, style, ex_style, rects );
++        clip_maximized_frame( &rects->visible, style, get_thread_dpi() );
++    }
+     if (!get_surface_rect( &rects->visible, surface_rect )) needs_surface = FALSE;
+     if (!get_default_window_surface( hwnd, surface_rect, &new_surface )) return NULL;
+ 
