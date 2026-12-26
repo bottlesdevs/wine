@@ -54,3 +54,18 @@
      if (!get_surface_rect( &rects->visible, surface_rect )) needs_surface = FALSE;
      if (!get_default_window_surface( hwnd, surface_rect, &new_surface )) return NULL;
  
+--- a/dlls/winex11.drv/window.c
++++ b/dlls/winex11.drv/window.c
+@@ -568,7 +568,11 @@
+  */
+ static unsigned long get_mwm_decorations( struct x11drv_win_data *data, DWORD style, DWORD ex_style )
+ {
+-    if (EqualRect( &data->rects.window, &data->rects.visible )) return 0;
++    const RECT *window = &data->rects.window, *visible = &data->rects.visible;
++
++    if (EqualRect( window, visible )) return 0;
++    /* only the hidden frame of a maximized window is left out, it draws its own title bar */
++    if ((style & WS_MAXIMIZE) && visible->top - window->top == visible->left - window->left) return 0;
+     return get_mwm_decorations_for_style( style, ex_style );
+ }
+ 
