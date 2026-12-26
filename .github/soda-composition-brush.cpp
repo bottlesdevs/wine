@@ -13,6 +13,7 @@
 #include <wrl.h>
 #include <initializer_list>
 #include <stdio.h>
+#include <string.h>
 
 using namespace ABI::Windows::UI::Composition;
 using namespace Microsoft::WRL;
@@ -112,26 +113,32 @@ static HRESULT animate(ICompositor *compositor, ICompositionSurfaceBrush *brush,
     return hr;
 }
 
-/* Four 16x12 blocks: red and blue above green and black. */
-static HRESULT create_surface(ICompositor *compositor, ICompositionSurface **result)
+static HRESULT create_graphics(ICompositor *compositor, ICompositionGraphicsDevice **result)
 {
-    static const D2D1_COLOR_F colors[] = {{1, 0, 0, 1}, {0, 0, 1, 1}, {0, 1, 0, 1}, {0, 0, 0, 1}};
     ComPtr<ICompositorInterop> interop;
-    ComPtr<ICompositionGraphicsDevice> graphics;
-    ComPtr<ICompositionDrawingSurface> surface;
-    ComPtr<ICompositionDrawingSurfaceInterop> drawing;
-    ComPtr<ID2D1DeviceContext> context;
     ComPtr<ID2D1Device> d2d;
     ComPtr<ID3D11Device> d3d;
     ComPtr<IDXGIDevice> dxgi;
-    POINT offset = {};
     HRESULT hr = ComPtr<ICompositor>(compositor).As(&interop);
 
     if (SUCCEEDED(hr)) hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
             nullptr, 0, D3D11_SDK_VERSION, d3d.GetAddressOf(), nullptr, nullptr);
     if (SUCCEEDED(hr)) hr = d3d.As(&dxgi);
     if (SUCCEEDED(hr)) hr = D2D1CreateDevice(dxgi.Get(), nullptr, d2d.GetAddressOf());
-    if (SUCCEEDED(hr)) hr = interop->CreateGraphicsDevice(d2d.Get(), graphics.GetAddressOf());
+    return SUCCEEDED(hr) ? interop->CreateGraphicsDevice(d2d.Get(), result) : hr;
+}
+
+/* Four 16x12 blocks: red and blue above green and black. */
+static HRESULT create_surface(ICompositor *compositor, ICompositionSurface **result)
+{
+    static const D2D1_COLOR_F colors[] = {{1, 0, 0, 1}, {0, 0, 1, 1}, {0, 1, 0, 1}, {0, 0, 0, 1}};
+    ComPtr<ICompositionGraphicsDevice> graphics;
+    ComPtr<ICompositionDrawingSurface> surface;
+    ComPtr<ICompositionDrawingSurfaceInterop> drawing;
+    ComPtr<ID2D1DeviceContext> context;
+    POINT offset = {};
+    HRESULT hr = create_graphics(compositor, graphics.GetAddressOf());
+
     if (SUCCEEDED(hr)) hr = graphics->CreateDrawingSurface({32.0f, 24.0f},
             ABI::Windows::Graphics::DirectX::DirectXPixelFormat_B8G8R8A8UIntNormalized,
             ABI::Windows::Graphics::DirectX::DirectXAlphaMode_Premultiplied, surface.GetAddressOf());
@@ -554,6 +561,154 @@ static bool render_crossfade(ICompositor *compositor, Core::ICompositorControlle
     return true;
 }
 
+/* Runs a list of steps on a 40x30 surface. The first character is the operation: (B)egin, (S)uspend, (R)esume,
+ * (E)nd or (D)raw, in lower case for a second surface. The next two are the area and the colour to fill. */
+static HRESULT run_updates(ICompositor *compositor, bool tiled, const char *name, const char *steps,
+        ICompositionSurface **result)
+{
+    static const RECT areas[] = {{0, 0, 40, 30}, {4, 4, 28, 20}, {16, 10, 36, 26}, {0, 0, 16, 30}, {16, 0, 40, 30}};
+    struct update
+    {
+        ComPtr<ID2D1DeviceContext> context;
+        RECT rect;
+        POINT offset;
+    }
+    updates[2][8];
+    ComPtr<ICompositionDrawingSurfaceInterop> drawing[2];
+    ComPtr<ICompositionGraphicsDevice2> graphics2;
+    ComPtr<ICompositionGraphicsDevice> graphics;
+    ComPtr<ICompositionSurface> surfaces[2];
+    int count[2] = {};
+    HRESULT hr = create_graphics(compositor, graphics.GetAddressOf());
+
+    if (SUCCEEDED(hr)) hr = graphics.As(&graphics2);
+    for (int i = 0; i < 2 && SUCCEEDED(hr); ++i)
+    {
+        ComPtr<ICompositionVirtualDrawingSurface> virtual_surface;
+        ComPtr<ICompositionDrawingSurface> surface;
+
+        if (tiled)
+        {
+            hr = graphics2->CreateVirtualDrawingSurface({40, 30},
+                    ABI::Windows::Graphics::DirectX::DirectXPixelFormat_B8G8R8A8UIntNormalized,
+                    ABI::Windows::Graphics::DirectX::DirectXAlphaMode_Premultiplied, virtual_surface.GetAddressOf());
+            if (SUCCEEDED(hr)) hr = virtual_surface.As(&surfaces[i]);
+        }
+        else
+        {
+            hr = graphics->CreateDrawingSurface({40.0f, 30.0f},
+                    ABI::Windows::Graphics::DirectX::DirectXPixelFormat_B8G8R8A8UIntNormalized,
+                    ABI::Windows::Graphics::DirectX::DirectXAlphaMode_Premultiplied, surface.GetAddressOf());
+            if (SUCCEEDED(hr)) hr = surface.As(&surfaces[i]);
+        }
+        if (SUCCEEDED(hr)) hr = surfaces[i].As(&drawing[i]);
+    }
+    if (FAILED(hr)) return hr;
+
+    for (const char *step = steps; *step; step += strcspn(step, " "), step += *step == ' ')
+    {
+        const int second = *step >= 'a', length = static_cast<int>(strcspn(step, " "));
+        const char operation = static_cast<char>(second ? *step - 'a' + 'A' : *step);
+        struct update *update = &updates[second][count[second]];
+
+        if (operation == 'B')
+        {
+            update->rect = areas[step[1] - '0'];
+            hr = drawing[second]->BeginDraw(&update->rect, IID_PPV_ARGS(update->context.GetAddressOf()), &update->offset);
+            if (SUCCEEDED(hr)) ++count[second];
+        }
+        else if (operation == 'S') hr = drawing[second]->SuspendDraw();
+        else if (operation == 'R') hr = drawing[second]->ResumeDraw();
+        else if (operation == 'E')
+        {
+            hr = drawing[second]->EndDraw();
+            if (SUCCEEDED(hr) && count[second]) updates[second][--count[second]].context.Reset();
+        }
+        else hr = count[second] ? S_OK : E_FAIL;
+        if (operation == 'D') update = &updates[second][max(count[second] - 1, 0)];
+        if (SUCCEEDED(hr) && (operation == 'B' || operation == 'D') && step[2] != '-')
+        {
+            const RECT area = areas[step[1] - '0'];
+            const FLOAT x = static_cast<FLOAT>(update->offset.x - update->rect.left);
+            const FLOAT y = static_cast<FLOAT>(update->offset.y - update->rect.top);
+            ComPtr<ID2D1SolidColorBrush> brush;
+
+            hr = update->context->CreateSolidColorBrush(D2D1::ColorF(step[2] == 'r', step[2] == 'g', step[2] == 'b'),
+                    brush.GetAddressOf());
+            update->context->SetTransform(D2D1::Matrix3x2F::Translation(x, y));
+            if (SUCCEEDED(hr)) update->context->FillRectangle(D2D1::RectF(static_cast<FLOAT>(area.left),
+                    static_cast<FLOAT>(area.top), static_cast<FLOAT>(area.right), static_cast<FLOAT>(area.bottom)), brush.Get());
+        }
+        printf("case=updates-%s-%s step=%.*s hr=%#lx\n", tiled ? "virtual" : "regular", name, length, step, hr);
+    }
+    return surfaces[0].CopyTo(result);
+}
+
+static bool render_updates(ICompositor *compositor, Core::ICompositorController *controller, HWND window)
+{
+    static const struct { const char *name, *steps; } scenes[] =
+    {
+        {"twice", "B0r E B1g E"},
+        {"open", "B0r B1g E E"},
+        {"nested", "B0r S B1g E E"},
+        {"nested-last", "B0r S B1g E"},
+        {"nested-resume", "B0r S B1g E R D2b E"},
+        {"nested-suspended", "B0r S B1g S B2b E E E"},
+        {"nested-all-suspended", "B0r S B1g S B2b S E E E"},
+        {"nested-two-ends", "B0r S B1g S B2b S E E"},
+        {"nested-resume-each", "B0r S B1g S R D2b E R E"},
+        {"nested-resume-open", "B0r S B1g R E E"},
+        {"nested-unpainted", "B0r S B1- E E"},
+        {"adjacent", "B3r S B4g S E E"},
+        {"suspended-end", "B0r S E"},
+        {"suspended-twice", "B0r S S E"},
+        {"other-open", "B0r b0g E e"},
+        {"other-suspended", "B0r S b0g E e"},
+        {"other-resume", "B0r S b0g R s R D1b E e"},
+    };
+    static DWORD pixels[window_width * window_height];
+    ComPtr<Desktop::ICompositorDesktopInterop> desktop;
+    ComPtr<Desktop::IDesktopWindowTarget> desktop_target;
+    ComPtr<ICompositionTarget> target;
+
+    if (FAILED(ComPtr<ICompositor>(compositor).As(&desktop)) ||
+            FAILED(desktop->CreateDesktopWindowTarget(window, TRUE, desktop_target.GetAddressOf())) ||
+            FAILED(desktop_target.As(&target))) return false;
+    for (int tiled = 0; tiled < 2; ++tiled)
+    {
+        for (const auto &scene : scenes)
+        {
+            ComPtr<ICompositionSurfaceBrush> brush;
+            ComPtr<ICompositionSurface> surface;
+            ComPtr<IVisualCollection> children;
+            ComPtr<IVisual> root_visual, visual;
+            ComPtr<ICompositionBrush> base;
+            ComPtr<IContainerVisual> root;
+            ComPtr<ISpriteVisual> sprite;
+            char name[64];
+
+            if (FAILED(run_updates(compositor, tiled != 0, scene.name, scene.steps, surface.GetAddressOf())) ||
+                    FAILED(compositor->CreateSurfaceBrushWithSurface(surface.Get(), brush.GetAddressOf())) ||
+                    FAILED(brush->put_Stretch(CompositionStretch_None)) || FAILED(brush.As(&base)) ||
+                    FAILED(brush->put_BitmapInterpolationMode(CompositionBitmapInterpolationMode_NearestNeighbor)) ||
+                    FAILED(compositor->CreateContainerVisual(root.GetAddressOf())) || FAILED(root.As(&root_visual)) ||
+                    FAILED(root->get_Children(children.GetAddressOf())) ||
+                    FAILED(compositor->CreateSpriteVisual(sprite.GetAddressOf())) || FAILED(sprite.As(&visual)) ||
+                    FAILED(sprite->put_Brush(base.Get())) || FAILED(root_visual->put_Size({128.0f, 96.0f})) ||
+                    FAILED(visual->put_Size({40.0f, 30.0f})) || FAILED(visual->put_Offset({30.0f, 20.0f, 0.0f})) ||
+                    FAILED(children->InsertAtTop(visual.Get())) || FAILED(target->put_Root(root_visual.Get())) ||
+                    FAILED(controller->Commit())) return false;
+            pump(150);
+            if (!capture(window, pixels)) return false;
+            sprintf_s(name, "updates-%s-%s", tiled ? "virtual" : "regular", scene.name);
+            show_area(name, pixels);
+        }
+    }
+    target->put_Root(nullptr);
+    controller->Commit();
+    return true;
+}
+
 int main()
 {
     const WCHAR class_name[] = L"Windows.UI.Composition.Core.CompositorController";
@@ -591,6 +746,7 @@ int main()
         pump(100);
         if (!render(compositor.Get(), controller.Get(), surface.Get(), window)) failed = true;
         if (!render_crossfade(compositor.Get(), controller.Get(), window)) failed = true;
+        if (!render_updates(compositor.Get(), controller.Get(), window)) failed = true;
         printf("case=finished failed=%d\n", failed);
         DestroyWindow(window);
     }
