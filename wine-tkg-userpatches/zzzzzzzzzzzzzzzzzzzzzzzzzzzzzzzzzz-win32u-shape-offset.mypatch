@@ -1,0 +1,16 @@
+--- a/dlls/win32u/window.c
++++ b/dlls/win32u/window.c
+@@ -2080,9 +2080,12 @@
+     if (get_window_region( hwnd, FALSE, &shape, &visible )) goto done;
+     if (shape)
+     {
++        /* the window region is relative to the window rect, the surface to the visible rect */
++        if (win->dwExStyle & WS_EX_LAYOUTRTL) NtUserMirrorRgn( hwnd, shape );
++        NtGdiOffsetRgn( shape, win->rects.window.left - win->rects.visible.left,
++                        win->rects.window.top - win->rects.visible.top );
+         region = NtGdiCreateRectRgn( 0, 0, visible.right - visible.left, visible.bottom - visible.top );
+         NtGdiCombineRgn( shape, shape, region, RGN_AND );
+-        if (win->dwExStyle & WS_EX_LAYOUTRTL) NtUserMirrorRgn( hwnd, shape );
+         NtGdiDeleteObjectApp( region );
+     }
+     window_surface_set_shape( win->surface, shape );
