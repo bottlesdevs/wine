@@ -1,0 +1,33 @@
+--- a/dlls/win32u/window.c
++++ b/dlls/win32u/window.c
+@@ -2103,6 +2103,22 @@ done:
+ }
+ 
+ 
++/* A maximized window extends its frame beyond the work area, on every side, to hide it.
++ * Leave it out, as window managers fit the visible part of maximized windows in the work area. */
++static void clip_maximized_frame( RECT *visible_rect, UINT style, UINT dpi )
++{
++    RECT work;
++    int frame;
++
++    if ((style & (WS_CHILD | WS_MAXIMIZE | WS_MINIMIZE | WS_THICKFRAME)) != (WS_MAXIMIZE | WS_THICKFRAME)) return;
++    work = monitor_info_from_rect( *visible_rect, dpi ).rcWork;
++    frame = work.left - visible_rect->left;
++    if (frame <= 0 || frame > get_system_metrics( SM_CXFRAME ) + get_system_metrics( SM_CXPADDEDBORDER )) return;
++    if (work.top - visible_rect->top != frame || visible_rect->right - work.right != frame ||
++        visible_rect->bottom - work.bottom != frame) return;
++    *visible_rect = work;
++}
++
+ static RECT get_visible_rect( HWND hwnd, BOOL shaped, UINT style, UINT ex_style, const struct window_rects *rects )
+ {
+     UINT dpi = get_dpi_for_window( hwnd ), style_mask, ex_style_mask;
+@@ -2120,6 +2136,7 @@ static RECT get_visible_rect( HWND hwnd, BOOL shaped, UINT style, UINT ex_style,
+     visible_rect.bottom -= rect.bottom;
+     if (visible_rect.top >= visible_rect.bottom) visible_rect.bottom = visible_rect.top + 1;
+     if (visible_rect.left >= visible_rect.right) visible_rect.right = visible_rect.left + 1;
++    clip_maximized_frame( &visible_rect, style, get_thread_dpi() );
+ 
+     TRACE( "hwnd %p, rects %s, style %#x, ex_style %#x -> visible_rect %s\n", hwnd,
+            debugstr_window_rects( rects ), style, ex_style, wine_dbgstr_rect( &visible_rect ) );
