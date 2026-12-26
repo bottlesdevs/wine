@@ -867,6 +867,8 @@ jobs:
           restore-keys: soda-composition-ccache-v1-${{ runner.os }}-
 
       - name: compile Composition interfaces and implementation
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           work="$HOME/artifacts/Soda-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-composition-compile"
           mkdir -p "$work"
@@ -3851,9 +3853,7 @@ jobs:
           work="$RUNNER_TEMP/cache-proton"
           mkdir -p "$work/source" "$work/build"
           for file in configure.sh Makefile.in; do
-            curl --fail --location --retry 3 \
-              "https://raw.githubusercontent.com/ValveSoftware/Proton/$PROTON_COMMIT/$file" \
-              --output "$work/source/$file"
+            .github/fetch-github-file.sh ValveSoftware/Proton "$PROTON_COMMIT" "$file" "$work/source/$file"
           done
           (
             cd "$work/build"
@@ -4989,8 +4989,8 @@ jobs:
             ln -sf winegcc "$runner/bin/$name"
           done
           install -d "$runner/share/openxr"
-          curl -fL "https://raw.githubusercontent.com/ValveSoftware/Proton/$PROTON_COMMIT/wineopenxr/wineopenxr64.json" \
-            -o "$runner/share/openxr/wineopenxr64.json"
+          "$GITHUB_WORKSPACE/.github/fetch-github-file.sh" ValveSoftware/Proton "$PROTON_COMMIT" \
+            wineopenxr/wineopenxr64.json "$runner/share/openxr/wineopenxr64.json"
           file "$runner/bin/wine" | grep -F 'x86-64'
           for arch in i386 x86_64; do
             test -f "$runner/lib/wine/$arch-unix/winegstreamer.so"

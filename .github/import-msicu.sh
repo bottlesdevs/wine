@@ -113,10 +113,12 @@ materialize_blob() {
   local path="$2"
   local expected="$3"
   local actual
+  local file
 
-  actual="$(curl --fail --location --retry 8 --retry-all-errors \
-    "https://raw.githubusercontent.com/wine-mirror/wine/$commit/$path" | \
-    git -C "$source_dir" hash-object -w --stdin)"
+  file="$(mktemp)"
+  "$(dirname "${BASH_SOURCE[0]}")/fetch-github-file.sh" wine-mirror/wine "$commit" "$path" "$file"
+  actual="$(git -C "$source_dir" hash-object -w --stdin < "$file")"
+  rm -f "$file"
   test "$actual" = "$expected"
 }
 

@@ -300,6 +300,8 @@ jobs:
           tar -xJf "$RUNNER_TEMP/$toolchain_name" -C "$RUNNER_TEMP/toolchain" --strip-components=1
 
       - name: Apply macOS layer
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           tar -xJf "$RUNNER_TEMP/source-artifact/soda-source.tar.xz" -C "$RUNNER_TEMP"
           source_dir="$RUNNER_TEMP/ValveSoftware-winegit"
