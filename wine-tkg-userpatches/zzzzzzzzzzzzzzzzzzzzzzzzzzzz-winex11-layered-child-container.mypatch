@@ -1,0 +1,571 @@
+--- a/dlls/winex11.drv/bitblt.c
++++ b/dlls/winex11.drv/bitblt.c
+@@ -1796,6 +1796,18 @@ static void x11drv_surface_set_clip( struct window_surface *window_surface, cons
+     }
+ }
+ 
++static BOOL has_partial_alpha( const BITMAPINFO *info, const void *bits, UINT mask, const RECT *rect )
++{
++    int x, y, stride = info->bmiHeader.biSizeImage / abs( info->bmiHeader.biHeight ) / sizeof(UINT);
++    const UINT *row = (const UINT *)bits + rect->top * stride;
++
++    if (!mask || info->bmiHeader.biBitCount != 32) return FALSE;
++    for (y = rect->top; y < rect->bottom; y++, row += stride)
++        for (x = rect->left; x < rect->right; x++)
++            if ((row[x] & mask) && (row[x] & mask) != mask) return TRUE;
++    return FALSE;
++}
++
+ /***********************************************************************
+  *           x11drv_surface_flush
+  */
+@@ -1805,13 +1817,15 @@ static BOOL x11drv_surface_flush( struct window_surface *window_surface, const R
+ {
+     UINT alpha_mask = window_surface->alpha_mask, alpha_bits = window_surface->alpha_bits;
+     struct x11drv_window_surface *surface = get_x11_surface( window_surface );
+-    BOOL reveal;
++    BOOL reveal, translucent;
+     XImage *ximage = surface->image->ximage;
+     const unsigned char *src = color_bits;
+     unsigned char *dst = (unsigned char *)ximage->data;
+     RECT rect = *surface_rect;
+ 
+     OffsetRect( &rect, surface->x_offset, surface->y_offset );
++    translucent = !is_window_translucent( surface->window ) &&
++                  has_partial_alpha( color_info, color_bits, alpha_mask, dirty );
+ 
+     if (alpha_bits == -1)
+     {
+@@ -1867,12 +1881,15 @@ static BOOL x11drv_surface_flush( struct window_surface *window_surface, const R
+     }
+ 
+     reveal = prepare_window_surface_flush( surface->window, ximage, dirty );
++    XSetSubwindowMode( gdi_display, surface->gc, get_window_subwindow_mode( surface->window ) );
+     if (!put_shm_image( ximage, &surface->image->shminfo, surface->window, surface->gc, &rect, dirty ))
+         XPutImage( gdi_display, surface->window, surface->gc, ximage, dirty->left,
+                    dirty->top, rect.left + dirty->left, rect.top + dirty->top,
+                    dirty->right - dirty->left, dirty->bottom - dirty->top );
+ 
+     if (reveal) reveal_window_after_surface_flush( surface->window );
++    if (translucent && set_window_translucent( surface->window ))
++        NtUserPostMessage( window_surface->hwnd, WM_X11DRV_SYNC_LAYERED_CHILD, TRUE, FALSE );
+     XFlush( gdi_display );
+ 
+     return TRUE;
+--- a/dlls/winex11.drv/event.c
++++ b/dlls/winex11.drv/event.c
+@@ -1176,6 +1176,12 @@ static BOOL X11DRV_ReparentNotify( HWND hwnd, XEvent *xev )
+     struct x11drv_win_data *data;
+ 
+     if (!(data = get_win_data( hwnd ))) return FALSE;
++    if (NtUserGetAncestor( hwnd, GA_PARENT ) != NtUserGetDesktopWindow())
++    {
++        /* a layered child moved by us, its position is already relative to the parent */
++        release_win_data( data );
++        return FALSE;
++    }
+     set_window_parent( data, event->parent );
+ 
+     if (!data->embedded)
+--- a/dlls/winex11.drv/init.c
++++ b/dlls/winex11.drv/init.c
+@@ -321,6 +321,7 @@ struct x11drv_client_surface
+     HDC hdc_src;
+     HDC hdc_dst;
+     BOOL other_process;
++    int subwindow_mode;
+ };
+ 
+ static struct x11drv_client_surface *impl_from_client_surface( struct client_surface *client )
+@@ -475,6 +476,7 @@ static void X11DRV_client_surface_present( struct client_surface *client, HDC hd
+     RECT rect_dst, rect;
+     Drawable window;
+     HRGN region;
++    int mode;
+ 
+     client_surface_update_geometry( hwnd, surface );
+     client_surface_update_offscreen( hwnd, surface );
+@@ -523,8 +525,13 @@ static void X11DRV_client_surface_present( struct client_surface *client, HDC hd
+         release_win_data( data );
+     }
+ 
+-    if (get_dc_drawable( surface->hdc_dst, &rect ) != window || !EqualRect( &rect, &rect_dst ))
+-        set_dc_drawable( surface->hdc_dst, window, &rect_dst, IncludeInferiors );
++    mode = get_window_subwindow_mode( window );
++    if (get_dc_drawable( surface->hdc_dst, &rect ) != window || !EqualRect( &rect, &rect_dst ) ||
++        surface->subwindow_mode != mode)
++    {
++        set_dc_drawable( surface->hdc_dst, window, &rect_dst, mode );
++        surface->subwindow_mode = mode;
++    }
+     if (region) NtGdiExtSelectClipRgn( surface->hdc_dst, region, RGN_COPY );
+ 
+     NtGdiStretchBlt( surface->hdc_dst, 0, 0, rect_dst.right - rect_dst.left, rect_dst.bottom - rect_dst.top,
+--- a/dlls/winex11.drv/mouse.c
++++ b/dlls/winex11.drv/mouse.c
+@@ -587,6 +587,7 @@ static void map_event_coords( HWND hwnd, Window window, Window event_root, int x
+     struct x11drv_thread_data *thread_data;
+     struct x11drv_win_data *data;
+     POINT pt = { input->mi.dx, input->mi.dy };
++    HWND parent;
+ 
+     TRACE( "hwnd %p, window %lx, event_root %lx, x_root %d, y_root %d, input %p\n", hwnd, window, event_root,
+            x_root, y_root, input );
+@@ -613,6 +614,11 @@ static void map_event_coords( HWND hwnd, Window window, Window event_root, int x
+             pt.y += data->rects.visible.top;
+         }
+         release_win_data( data );
++
++        /* the rectangles of a layered child are relative to its parent */
++        parent = NtUserGetAncestor( hwnd, GA_PARENT );
++        if (parent && parent != NtUserGetDesktopWindow())
++            NtUserMapWindowPoints( parent, 0, &pt, 1, NtUserGetWinMonitorDpi( parent, MDT_RAW_DPI ) );
+     }
+ 
+     TRACE( "mapped %s to %s\n", wine_dbgstr_point( (POINT *)&input->mi.dx ), wine_dbgstr_point( &pt ) );
+--- a/dlls/winex11.drv/window.c
++++ b/dlls/winex11.drv/window.c
+@@ -732,17 +732,19 @@ static void sync_window_region( struct x11drv_win_data *data, HRGN win_region )
+ }
+ 
+ 
+-/* State that a surface flush shares with the window. A flush can run with the user lock held, so it cannot
++/* State of an X window that a surface flush, or the owner of another window, can need. A flush can run with the user lock held, so it cannot
+  * take the window data, whose owner may be waiting for the user lock. Only X11 calls are safe under the mutex. */
+ struct window_flush_state
+ {
+     struct list entry;
+     Window window;
++    Window parent;       /* X window that contains it */
+     Pixmap shape;        /* shape of the surface content */
+     POINT shape_offset;
+     RECT clip;           /* area that the ancestors of a child window leave visible */
+     BOOL clipped;
+     BOOL staged;         /* reveal the window after its contents are painted */
++    BOOL translucent;    /* the contents have had partially transparent pixels */
+ };
+ 
+ static struct list window_flush_states = LIST_INIT( window_flush_states );
+@@ -763,6 +765,7 @@ static void create_window_flush_state( Window window )
+ 
+     if (!(state = calloc( 1, sizeof(*state) ))) return;
+     state->window = window;
++    state->parent = root_window;
+     pthread_mutex_lock( &window_flush_mutex );
+     list_add_head( &window_flush_states, &state->entry );
+     pthread_mutex_unlock( &window_flush_mutex );
+@@ -818,6 +821,77 @@ void set_window_surface_shape( Window window, Pixmap shape, int x, int y )
+ #endif
+ }
+ 
++static Window get_window_container( Window window )
++{
++    struct window_flush_state *state;
++    Window parent;
++
++    pthread_mutex_lock( &window_flush_mutex );
++    parent = (state = find_window_flush_state( window )) ? state->parent : None;
++    pthread_mutex_unlock( &window_flush_mutex );
++    return parent;
++}
++
++/* check if a window is stacked by restack_layered_windows instead of the window manager */
++static BOOL is_window_contained( Window window )
++{
++    Window parent = get_window_container( window );
++    return parent && parent != root_window;
++}
++
++static void set_window_container( Window window, Window parent )
++{
++    struct window_flush_state *state;
++
++    pthread_mutex_lock( &window_flush_mutex );
++    if ((state = find_window_flush_state( window ))) state->parent = parent;
++    pthread_mutex_unlock( &window_flush_mutex );
++}
++
++/* remember that a window needs blending, return TRUE if a layered child has to leave its container for that */
++BOOL set_window_translucent( Window window )
++{
++    struct window_flush_state *state;
++    BOOL ret = FALSE;
++
++    pthread_mutex_lock( &window_flush_mutex );
++    if ((state = find_window_flush_state( window )))
++    {
++        ret = !state->translucent && state->parent != root_window;
++        state->translucent = TRUE;
++    }
++    pthread_mutex_unlock( &window_flush_mutex );
++    return ret;
++}
++
++BOOL is_window_translucent( Window window )
++{
++    struct window_flush_state *state;
++    BOOL ret;
++
++    pthread_mutex_lock( &window_flush_mutex );
++    ret = (state = find_window_flush_state( window )) && state->translucent;
++    pthread_mutex_unlock( &window_flush_mutex );
++    return ret;
++}
++
++/* Get the mode for painting on a window without covering the layered children inside it. */
++int get_window_subwindow_mode( Window window )
++{
++    struct window_flush_state *state;
++    int mode = IncludeInferiors;
++
++    pthread_mutex_lock( &window_flush_mutex );
++    LIST_FOR_EACH_ENTRY( state, &window_flush_states, struct window_flush_state, entry )
++    {
++        if (state->parent != window) continue;
++        mode = ClipByChildren;
++        break;
++    }
++    pthread_mutex_unlock( &window_flush_mutex );
++    return mode;
++}
++
+ static BOOL set_window_staged( Window window, BOOL staged )
+ {
+     struct window_flush_state *state;
+@@ -1706,13 +1780,46 @@ static void window_set_net_wm_state( struct x11drv_win_data *data, UINT new_stat
+                      32, PropModeReplace, (unsigned char *)&net_wm_bypass_compositor, 1 );
+ }
+ 
+-/* Layered child windows have root X windows but parent-relative Win32 rectangles. */
+-static RECT get_window_screen_rect( struct x11drv_win_data *data, RECT rect )
++/* Get the X window that contains a window, and the Win32 screen position of its origin.
++ * Layered children live inside their top-level window, so that they are stacked, minimized and covered with it.
++ * The top-level window of another process can go away at any time, its layered children stay on the root window.
++ * Translucent windows stay there too, as only the compositor blends them with what is below. */
++static Window get_layered_container( HWND hwnd, POINT *origin )
++{
++    HWND parent = NtUserGetAncestor( hwnd, GA_PARENT );
++    struct x11drv_win_data *data;
++    Window window = root_window;
++    COLORREF key;
++    DWORD flags;
++    BYTE alpha;
++
++    *origin = root_to_virtual_screen( 0, 0 );
++    if (!parent || parent == NtUserGetDesktopWindow()) return root_window;
++    if (is_window_translucent( X11DRV_get_whole_window( hwnd ) )) return root_window;
++    if (NtUserGetLayeredWindowAttributes( hwnd, &key, &alpha, &flags ) && (flags & LWA_ALPHA) && alpha != 255)
++        return root_window;
++    if (!(data = get_win_data( NtUserGetAncestor( hwnd, GA_ROOT ) ))) return root_window;
++    if (data->whole_window && data->whole_window != root_window)
++    {
++        window = data->whole_window;
++        origin->x = data->rects.visible.left;
++        origin->y = data->rects.visible.top;
++    }
++    release_win_data( data );
++    return window;
++}
++
++/* Get the visible rect in the coordinates that virtual_screen_to_root maps to the X parent.
++ * Layered child windows have parent-relative Win32 rectangles. */
++static RECT get_window_container_rect( struct x11drv_win_data *data, RECT rect )
+ {
+     HWND parent = NtUserGetAncestor( data->hwnd, GA_PARENT );
++    POINT origin, base = root_to_virtual_screen( 0, 0 );
+ 
+-    if (parent && parent != NtUserGetDesktopWindow())
+-        NtUserMapWindowPoints( parent, 0, (POINT *)&rect, 2, NtUserGetWinMonitorDpi( parent, MDT_RAW_DPI ));
++    if (!parent || parent == NtUserGetDesktopWindow()) return rect;
++    NtUserMapWindowPoints( parent, 0, (POINT *)&rect, 2, NtUserGetWinMonitorDpi( parent, MDT_RAW_DPI ));
++    get_layered_container( data->hwnd, &origin );
++    OffsetRect( &rect, base.x - origin.x, base.y - origin.y );
+     return rect;
+ }
+ 
+@@ -2682,6 +2789,41 @@ void make_window_embedded( struct x11drv_win_data *data )
+ }
+ 
+ 
++static int reparent_error( Display *display, XErrorEvent *event, void *arg )
++{
++    return event->error_code == BadWindow || event->error_code == BadMatch;
++}
++
++/* move the X window of a layered child into its top-level window, or back to the root window */
++static void sync_layered_child_container( struct x11drv_win_data *data )
++{
++    Window window = data->whole_window, parent;
++    POINT origin, pos;
++    RECT rect;
++
++    if (!window || window == root_window || data->embedded) return;
++    parent = get_layered_container( data->hwnd, &origin );
++    if (get_window_container( window ) == parent) return;
++
++    TRACE( "win %p/%lx moving to parent %lx\n", data->hwnd, window, parent );
++    rect = get_window_container_rect( data, data->rects.visible );
++    pos = virtual_screen_to_root( rect.left, rect.top );
++    /* wait for the request, as the parent can be destroyed with another connection */
++    X11DRV_expect_error( data->display, reparent_error, NULL );
++    XReparentWindow( data->display, window, parent, pos.x, pos.y );
++    XSync( data->display, False );
++    if (X11DRV_check_error()) return;
++    set_window_container( window, parent );
++
++    OffsetRect( &data->desired_state.rect, rect.left - data->desired_state.rect.left, rect.top - data->desired_state.rect.top );
++    OffsetRect( &data->pending_state.rect, rect.left - data->pending_state.rect.left, rect.top - data->pending_state.rect.top );
++    OffsetRect( &data->current_state.rect, rect.left - data->current_state.rect.left, rect.top - data->current_state.rect.top );
++
++    /* the X server puts it above its new siblings */
++    if (parent != root_window)
++        NtUserPostMessage( NtUserGetAncestor( data->hwnd, GA_ROOT ), WM_X11DRV_SYNC_LAYERED_CHILD, FALSE, TRUE );
++}
++
+ /***********************************************************************
+  *		sync_window_position
+  *
+@@ -2696,7 +2838,10 @@ static void sync_window_position( struct x11drv_win_data *data, UINT swp_flags,
+ 
+     if (data->managed && ((style & WS_MINIMIZE) || data->desired_state.wm_state == IconicState)) return;
+ 
+-    if (!(swp_flags & SWP_NOZORDER) || (swp_flags & SWP_SHOWWINDOW))
++    sync_layered_child_container( data );
++
++    if ((!(swp_flags & SWP_NOZORDER) || (swp_flags & SWP_SHOWWINDOW)) &&
++        !is_window_contained( data->whole_window ))
+     {
+         /* find window that this one must be after */
+         HWND prev = NtUserGetWindowRelative( data->hwnd, GW_HWNDPREV );
+@@ -2718,7 +2863,7 @@ static void sync_window_position( struct x11drv_win_data *data, UINT swp_flags,
+     if (data->is_offscreen) OffsetRect( &new_rect, window_rect.left - old_rects->window.left,
+                                         window_rect.top - old_rects->window.top );
+ 
+-    window_set_config( data, get_window_screen_rect( data, new_rect ), above );
++    window_set_config( data, get_window_container_rect( data, new_rect ), above );
+ }
+ 
+ 
+@@ -2893,6 +3038,7 @@ void attach_client_window( struct x11drv_win_data *data, Window client_window )
+         client_window_events_enable( data, client_window );
+         XReparentWindow( gdi_display, client_window, data->whole_window, data->rects.client.left - data->rects.visible.left,
+                          data->rects.client.top - data->rects.visible.top );
++        XLowerWindow( gdi_display, client_window ); /* keep layered children above it */
+     }
+ 
+     set_wine_allow_flip( client_window, 1 );
+@@ -2959,6 +3105,7 @@ Window create_client_window( HWND hwnd, RECT client_rect, const XVisualInfo *vis
+     if (data->client_window)
+     {
+         set_wine_allow_flip( data->client_window, !!data->whole_window );
++        if (data->whole_window) XLowerWindow( gdi_display, data->client_window ); /* keep layered children above it */
+         XMapWindow( gdi_display, data->client_window );
+         XFlush( gdi_display ); /* make sure client_window is created for XSelectInput */
+         if (data->whole_window) client_window_events_enable( data, data->client_window );
+@@ -3030,7 +3177,7 @@ static void create_whole_window( struct x11drv_win_data *data )
+     if (!(cy = data->rects.visible.bottom - data->rects.visible.top)) cy = 1;
+     else if (cy > 65535) cy = 65535;
+ 
+-    rect = get_window_screen_rect( data, data->rects.visible );
++    rect = get_window_container_rect( data, data->rects.visible );
+     pos = virtual_screen_to_root( rect.left, rect.top );
+     data->whole_window = XCreateWindow( data->display, root_window, pos.x, pos.y,
+                                         cx, cy, 0, data->vis.depth, InputOutput,
+@@ -3043,6 +3190,8 @@ static void create_whole_window( struct x11drv_win_data *data )
+     data->pending_state.rect = data->current_state.rect;
+     data->desired_state.rect = data->current_state.rect;
+ 
++    sync_layered_child_container( data );
++
+     x11drv_xinput2_enable( data->display, data->whole_window );
+     set_initial_wm_hints( data->display, data->whole_window );
+     set_wm_hints( data );
+@@ -3073,6 +3222,22 @@ done:
+ }
+ 
+ 
++/* keep the X windows of layered children alive when the window that contains them is destroyed */
++static void detach_layered_children( Window parent )
++{
++    struct window_flush_state *state;
++
++    pthread_mutex_lock( &window_flush_mutex );
++    LIST_FOR_EACH_ENTRY( state, &window_flush_states, struct window_flush_state, entry )
++    {
++        if (state->parent != parent) continue;
++        state->parent = get_dummy_parent();
++        XReparentWindow( gdi_display, state->window, state->parent, 0, 0 );
++    }
++    pthread_mutex_unlock( &window_flush_mutex );
++}
++
++
+ /**********************************************************************
+  *		destroy_whole_window
+  *
+@@ -3094,6 +3259,7 @@ static void destroy_whole_window( struct x11drv_win_data *data, BOOL already_des
+         destroy_window_flush_state( data->whole_window );
+         if (!already_destroyed)
+         {
++            detach_layered_children( data->whole_window );
+             XSync( gdi_display, False ); /* make sure XReparentWindow requests have completed before destroying whole_window */
+             XDestroyWindow( data->display, data->whole_window );
+         }
+@@ -3158,8 +3324,9 @@ void set_window_visual( struct x11drv_win_data *data, const XVisualInfo *vis, BO
+     destroy_whole_window( data, FALSE );
+     data->vis = *vis;
+     create_whole_window( data );
+-    /* attach the client back to the re-created whole_window */
++    /* attach the client and the layered children back to the re-created whole_window */
+     attach_client_window( data, client_window );
++    NtUserPostMessage( data->hwnd, WM_X11DRV_SYNC_LAYERED_CHILD, TRUE, TRUE );
+ }
+ 
+ 
+@@ -3782,6 +3949,7 @@ void X11DRV_SetParent( HWND hwnd, HWND parent, HWND old_parent )
+     }
+     else  /* new top level window */
+     {
++        if (data->whole_window) destroy_whole_window( data, FALSE ); /* it was a layered child */
+         create_whole_window( data );
+     }
+ done:
+@@ -3960,42 +4128,82 @@ static Window get_layered_stack_window( Display *display, HWND hwnd )
+     return None;
+ }
+ 
+-static void restack_layered_children( Display *display, HWND parent, Window anchor )
++struct layered_stack
++{
++    Window container;
++    Window *windows;     /* from top to bottom */
++    unsigned int count;
++    unsigned int size;
++};
++
++static void collect_layered_children( struct layered_stack *stack, HWND parent )
+ {
+     HWND child;
+ 
+     for (child = NtUserGetWindowRelative( parent, GW_CHILD ); child;
+          child = NtUserGetWindowRelative( child, GW_HWNDNEXT ))
+     {
+-        Window window = None;
++        Window window, *windows;
+ 
+         if (!is_layered_child_visible( child )) continue;
+-        if ((NtUserGetWindowLongW( child, GWL_EXSTYLE ) & WS_EX_LAYERED) &&
+-            (window = X11DRV_get_whole_window( child )) && window != anchor)
++        /* each subtree is above its parent, below earlier siblings */
++        collect_layered_children( stack, child );
++        if (!(NtUserGetWindowLongW( child, GWL_EXSTYLE ) & WS_EX_LAYERED)) continue;
++        if (!(window = X11DRV_get_whole_window( child ))) continue;
++        if (get_window_container( window ) != stack->container) continue;
++        if (stack->count == stack->size)
+         {
+-            XWindowChanges changes = { .sibling = anchor, .stack_mode = Above };
+-
+-            /* Insert each subtree above its parent, below earlier siblings. */
+-            XConfigureWindow( display, window, CWSibling | CWStackMode, &changes );
++            unsigned int size = max( 16, stack->size * 2 );
++            if (!(windows = realloc( stack->windows, size * sizeof(*windows) ))) return;
++            stack->windows = windows;
++            stack->size = size;
+         }
+-        restack_layered_children( display, child, window ? window : anchor );
++        stack->windows[stack->count++] = window;
+     }
+ }
+ 
+-static void sync_layered_children( HWND parent, BOOL repaint )
++static void restack_layered_windows( Display *display, HWND hwnd, Window container, Window sibling )
++{
++    struct layered_stack stack = { .container = container };
++    XWindowChanges changes = { .sibling = sibling, .stack_mode = Above };
++
++    collect_layered_children( &stack, hwnd );
++    /* errors about windows that disappeared or moved to another parent are ignored for this request */
++    while (stack.count--)
++    {
++        if (changes.sibling)
++            XConfigureWindow( display, stack.windows[stack.count], CWSibling | CWStackMode, &changes );
++        changes.sibling = stack.windows[stack.count];
++    }
++    free( stack.windows );
++}
++
++/* put the layered children of a window in their Win32 order, above the window contents */
++static void restack_layered_children( HWND hwnd )
+ {
+     Display *display = x11drv_thread_data()->display;
+-    Window anchor;
++    Window container = None, client = None, anchor;
++    HWND top = NtUserGetAncestor( hwnd, GA_ROOT );
++    struct x11drv_win_data *data;
+ 
+-    if (!sync_layered_child_positions( parent, repaint )) return;
+-    if (!is_layered_child_visible( parent )) return;
+-    if (!(anchor = get_layered_stack_window( display, parent ))) return;
+-    X11DRV_expect_error( display, host_window_error, NULL );
+-    restack_layered_children( display, parent, anchor );
+-    if (X11DRV_check_error()) TRACE( "Layered child disappeared during restacking\n" );
++    if ((data = get_win_data( top )))
++    {
++        container = data->whole_window;
++        client = data->client_window;
++        release_win_data( data );
++    }
++    if (container) restack_layered_windows( display, top, container, client );
++    if ((anchor = get_layered_stack_window( display, hwnd )))
++        restack_layered_windows( display, hwnd, root_window, anchor );
+     XFlush( display );
+ }
+ 
++static void sync_layered_children( HWND parent, BOOL repaint )
++{
++    if (!sync_layered_child_positions( parent, repaint )) return;
++    if (is_layered_child_visible( parent )) restack_layered_children( parent );
++}
++
+ 
+ /***********************************************************************
+  *		WindowPosChanged   (X11DRV.@)
+@@ -4007,7 +4215,7 @@ void X11DRV_WindowPosChanged( HWND hwnd, HWND insert_after, HWND owner_hint, UIN
+     UINT ex_style = NtUserGetWindowLongW( hwnd, GWL_EXSTYLE ), new_style = NtUserGetWindowLongW( hwnd, GWL_STYLE );
+     UINT desired_state;
+     struct window_rects old_rects;
+-    BOOL update_children, repaint_children, restore_window, is_managed, was_fullscreen, stage_office_popup = FALSE;
++    BOOL update_children, repaint_children, restore_window, is_managed, was_fullscreen, stage_office_popup = FALSE, restack;
+     BOOL activate = !(swp_flags & SWP_NOACTIVATE);
+     BOOL fullscreen = !!(swp_flags & WINE_SWP_FULLSCREEN);
+ 
+@@ -4145,6 +4353,9 @@ void X11DRV_WindowPosChanged( HWND hwnd, HWND insert_after, HWND owner_hint, UIN
+         update_net_wm_states( data );
+     }
+ 
++    restack = (!(swp_flags & SWP_NOZORDER) || (swp_flags & SWP_SHOWWINDOW)) &&
++              is_window_contained( data->whole_window );
++
+     /* if window was fullscreen and is being hidden, release cursor clipping */
+     was_fullscreen &= data->desired_state.wm_state != NormalState;
+ 
+@@ -4152,6 +4363,7 @@ void X11DRV_WindowPosChanged( HWND hwnd, HWND insert_after, HWND owner_hint, UIN
+     release_win_data( data );
+ 
+     if (update_children) sync_layered_children( hwnd, repaint_children );
++    if (restack) restack_layered_children( hwnd );
+     if (restore_window)
+         NtUserRedrawWindow( hwnd, NULL, 0, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_NOCHILDREN );
+     if (was_fullscreen) NtUserClipCursor( NULL );
+--- a/dlls/winex11.drv/x11drv.h
++++ b/dlls/winex11.drv/x11drv.h
+@@ -730,6 +730,9 @@ extern Window get_dummy_parent(void);
+ 
+ extern void set_surface_window_rects( struct window_surface *window_surface, const struct window_rects *rects );
+ extern void set_window_surface_shape( Window window, Pixmap shape, int x, int y );
++extern BOOL set_window_translucent( Window window );
++extern BOOL is_window_translucent( Window window );
++extern int get_window_subwindow_mode( Window window );
+ extern BOOL prepare_window_surface_flush( Window window, XImage *image, const RECT *dirty );
+ extern void reveal_window_after_surface_flush( Window window );
+ extern BOOL is_window_staged( Window window );
