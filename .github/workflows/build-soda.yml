@@ -94,7 +94,7 @@ permissions:
 env:
   WINE_VERSION: '11.0'
   LLVM_TOOLS_VERSION: '1:22.1.8~++20260714014902+ca7933e47d3a-1~exp1~20260714135019.80'
-  REVISION: '40-experimental'
+  REVISION: '41-experimental'
   RELEASE_CODENAME: 'Windows Escape'
   WINE_TKG_COMMIT: '04ddf86c96817d2f8bb45aefc04c9ad3871ca740'
   VALVE_WINE_TAG: 'experimental-wine-bleeding-edge-11.0-428201-20260904-pdf1645-w0509a0-dd7ac25-v35bdee'
@@ -111,12 +111,11 @@ env:
 
     This is a Wine TKG build based on Valve's Wine (experimental bleeding edge) source code.
 
-    Soda 11.0-40 Experimental, codenamed Windows Escape, adds Composition drop shadows and geometric clips, and the sensor activity monitor used by PowerPoint. It remains a prerelease.
+    Soda 11.0-41 Experimental, codenamed Windows Escape, fixes a crash in Word and Excel during startup, reproduced with Eagle Tracing enabled. It remains a prerelease.
 
-    - Added Composition drop shadows, including blur, offset, color, opacity and masks.
-    - Added geometric Composition clips, and transforms on inset and geometric clips.
-    - Added the sensor activity monitor requested by PowerPoint slide shows.
-    - Set the X11 window class to the program name, so desktops can associate windows with their launcher.
+    - Fixed registry change notifications overwriting the caller's stack after returning, which crashed Office at startup.
+    - Fixed Eagle recording the wrong image for programs that exit quickly.
+    - Eagle now records the stack addresses removed before a call to a null address.
 
     Office 365 testers can report their results in [issue #500](https://github.com/bottlesdevs/programs/issues/500).
 
