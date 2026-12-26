@@ -1,0 +1,93 @@
+--- a/dlls/dwrite/font.c
++++ b/dlls/dwrite/font.c
+@@ -4584,10 +4584,64 @@
+     }
+ }
+ 
++/* A family can exist only for faces that GDI lists under other names, like Segoe UI when just
++   Segoe UI Semilight is installed. GDI uses the replacement for such family. */
++static BOOL fontfamily_needs_replacement(const struct dwrite_fontfamily_data *family)
++{
++    UINT32 i, count = IDWriteLocalizedStrings_GetCount(family->familyname);
++    WCHAR name[255];
++    size_t j;
++
++    for (i = 0; i < count; ++i)
++    {
++        if (FAILED(IDWriteLocalizedStrings_GetString(family->familyname, i, name, ARRAY_SIZE(name))))
++            continue;
++
++        for (j = 0; j < family->count; ++j)
++        {
++            if (!wcsicmp(family->fonts[j]->lf.lfFaceName, name))
++                return FALSE;
++        }
++    }
++
++    return TRUE;
++}
++
++/* Add the faces that the family does not have, real faces are preferred to simulated ones. */
++static void fontfamily_add_missing_fonts(struct dwrite_fontfamily_data *family,
++        const struct dwrite_fontfamily_data *replacement)
++{
++    size_t i, j, count = family->count;
++
++    for (i = 0; i < replacement->count; ++i)
++    {
++        struct dwrite_font_data *font = replacement->fonts[i];
++
++        for (j = 0; j < count; ++j)
++        {
++            if (family->fonts[j]->weight == font->weight && family->fonts[j]->stretch == font->stretch
++                    && family->fonts[j]->style == font->style)
++                break;
++        }
++
++        if (j == count)
++        {
++            if (SUCCEEDED(fontfamily_add_font(family, font)))
++                addref_font_data(font);
++        }
++        else if (family->fonts[j]->simulations && !font->simulations)
++        {
++            release_font_data(family->fonts[j]);
++            family->fonts[j] = font;
++            addref_font_data(font);
++        }
++    }
++}
++
+ static BOOL fontcollection_add_replacement(struct dwrite_fontcollection *collection, const WCHAR *target_name,
+     const WCHAR *replacement_name)
+ {
+-    UINT32 i = collection_find_family(collection, replacement_name);
++    UINT32 existing, i = collection_find_family(collection, replacement_name);
+     struct dwrite_fontfamily_data *target;
+     IDWriteLocalizedStrings *strings;
+     HRESULT hr;
+@@ -4596,6 +4650,13 @@
+     if (i == ~0u)
+         return FALSE;
+ 
++    if ((existing = collection_find_family(collection, target_name)) != ~0u)
++    {
++        TRACE("adding %s faces to %s.\n", debugstr_w(replacement_name), debugstr_w(target_name));
++        fontfamily_add_missing_fonts(collection->family_data[existing], collection->family_data[i]);
++        return TRUE;
++    }
++
+     hr = create_localizedstrings(&strings);
+     if (FAILED(hr))
+         return FALSE;
+@@ -4645,7 +4706,9 @@
+     datalen = max_datalen;
+     namelen = max_namelen;
+     while (RegEnumValueW(hkey, i++, name, &namelen, NULL, &type, data, &datalen) == ERROR_SUCCESS) {
+-        if (collection_find_family(collection, name) == ~0u) {
++        UINT32 index = collection_find_family(collection, name);
++
++        if (index == ~0u || fontfamily_needs_replacement(collection->family_data[index])) {
+             if (type == REG_MULTI_SZ) {
+                 WCHAR *replacement = data;
+                 while (*replacement) {
