@@ -1,0 +1,161 @@
+--- a/dlls/windows.ui/composition.c
++++ b/dlls/windows.ui/composition.c
+@@ -6480,6 +6480,13 @@
+     struct effect_source_binding *next;
+ };
+ 
++struct effect_property_binding
++{
++    struct list entry;
++    HSTRING name;
++    IExpressionAnimation *expression;
++};
++
+ struct composition_effect
+ {
+     ICompositionEffectFactory ICompositionEffectFactory_iface;
+@@ -6491,6 +6498,7 @@
+     ICompositor *compositor;
+     ICompositionPropertySet *properties;
+     struct effect_source_binding *bindings;
++    struct list animations;
+     CRITICAL_SECTION lock;
+     BOOL factory;
+     LONG closed;
+@@ -6590,6 +6598,56 @@
+     return InterlockedIncrement( &effect_from_ICompositionObject( iface )->ref );
+ }
+ 
++static void effect_property_binding_free( struct effect_property_binding *binding )
++{
++    list_remove( &binding->entry );
++    IExpressionAnimation_Release( binding->expression );
++    WindowsDeleteString( binding->name );
++    free( binding );
++}
++
++/* replace the expression bound to a property, the lock must be held */
++static HRESULT composition_effect_bind_property( struct composition_effect *impl, HSTRING name,
++        IExpressionAnimation *expression )
++{
++    struct effect_property_binding *binding;
++    INT32 order;
++    HRESULT hr;
++
++    LIST_FOR_EACH_ENTRY( binding, &impl->animations, struct effect_property_binding, entry )
++    {
++        if (FAILED(WindowsCompareStringOrdinal( binding->name, name, &order )) || order) continue;
++        effect_property_binding_free( binding );
++        break;
++    }
++    if (!expression) return S_OK;
++    if (!(binding = calloc( 1, sizeof(*binding) ))) return E_OUTOFMEMORY;
++    if (FAILED(hr = WindowsDuplicateString( name, &binding->name )))
++    {
++        free( binding );
++        return hr;
++    }
++    binding->expression = expression;
++    IExpressionAnimation_AddRef( expression );
++    list_add_tail( &impl->animations, &binding->entry );
++    return S_OK;
++}
++
++/* store the current value of the animated properties */
++static void composition_effect_update_properties( struct composition_effect *impl )
++{
++    struct effect_property_binding *binding;
++    FLOAT value;
++
++    EnterCriticalSection( &impl->lock );
++    LIST_FOR_EACH_ENTRY( binding, &impl->animations, struct effect_property_binding, entry )
++    {
++        if (SUCCEEDED(expression_animation_evaluate_scalar( binding->expression, &impl->ICompositionObject_iface, &value )))
++            ICompositionPropertySet_InsertScalar( impl->properties, binding->name, value );
++    }
++    LeaveCriticalSection( &impl->lock );
++}
++
+ static ULONG WINAPI effect_object_Release( ICompositionObject *iface )
+ {
+     struct composition_effect *impl = effect_from_ICompositionObject( iface );
+@@ -6605,6 +6663,9 @@
+             WindowsDeleteString( binding->name );
+             free( binding );
+         }
++        while (!list_empty( &impl->animations ))
++            effect_property_binding_free( LIST_ENTRY( list_head( &impl->animations ),
++                    struct effect_property_binding, entry ) );
+         if (impl->properties) ICompositionPropertySet_Release( impl->properties );
+         if (impl->graph) composition_effect_graph_release( impl->graph );
+         ICompositor_Release( impl->compositor );
+@@ -6682,15 +6743,50 @@
+ static HRESULT WINAPI effect_object_StartAnimation( ICompositionObject *iface, HSTRING name,
+         ICompositionAnimation *animation )
+ {
+-    if (InterlockedCompareExchange( &effect_from_ICompositionObject( iface )->closed, 0, 0 )) return RO_E_CLOSED;
++    struct composition_effect *impl = effect_from_ICompositionObject( iface );
++    IExpressionAnimation *expression, *copy = NULL;
++    enum CompositionGetValueStatus status;
++    FLOAT value;
++    HRESULT hr;
++
++    TRACE( "iface %p, name %s, animation %p.\n", iface, debugstr_hstring( name ), animation );
++    if (InterlockedCompareExchange( &impl->closed, 0, 0 )) return RO_E_CLOSED;
+     if (!name || !animation) return E_INVALIDARG;
+-    return E_NOTIMPL;
++    if (FAILED(hr = ICompositionPropertySet_TryGetScalar( impl->properties, name, &value, &status ))) return hr;
++    if (status == CompositionGetValueStatus_NotFound) return E_INVALIDARG;
++    if (status != CompositionGetValueStatus_Succeeded)
++    {
++        FIXME( "property %s is not a scalar.\n", debugstr_hstring( name ) );
++        return E_NOTIMPL;
++    }
++
++    if (SUCCEEDED(ICompositionAnimation_QueryInterface( animation, &IID_IExpressionAnimation, (void **)&expression )))
++    {
++        hr = expression_animation_clone( expression, &copy );
++        IExpressionAnimation_Release( expression );
++    }
++    else hr = scalar_key_frame_animation_get_final_value( animation, &value );
++    if (FAILED(hr)) return hr;
++
++    EnterCriticalSection( &impl->lock );
++    hr = composition_effect_bind_property( impl, name, copy );
++    if (SUCCEEDED(hr) && !copy) hr = ICompositionPropertySet_InsertScalar( impl->properties, name, value );
++    LeaveCriticalSection( &impl->lock );
++    if (copy) IExpressionAnimation_Release( copy );
++    return hr;
+ }
+ 
+ static HRESULT WINAPI effect_object_StopAnimation( ICompositionObject *iface, HSTRING name )
+ {
+-    if (InterlockedCompareExchange( &effect_from_ICompositionObject( iface )->closed, 0, 0 )) return RO_E_CLOSED;
++    struct composition_effect *impl = effect_from_ICompositionObject( iface );
++
++    TRACE( "iface %p, name %s.\n", iface, debugstr_hstring( name ) );
++    if (InterlockedCompareExchange( &impl->closed, 0, 0 )) return RO_E_CLOSED;
+     if (!name) return E_INVALIDARG;
++    composition_effect_update_properties( impl );
++    EnterCriticalSection( &impl->lock );
++    composition_effect_bind_property( impl, name, NULL );
++    LeaveCriticalSection( &impl->lock );
+     return S_OK;
+ }
+ 
+@@ -6892,6 +6988,7 @@
+     impl->compositor = compositor;
+     ICompositor_AddRef( compositor );
+     InitializeCriticalSection( &impl->lock );
++    list_init( &impl->animations );
+     impl->graph = graph;
+     composition_effect_graph_add_ref( graph );
+     hr = composition_property_set_create( compositor, &impl->properties );
+@@ -12868,6 +12965,7 @@
+     if (FAILED(hr = ID2D1BitmapRenderTarget_QueryInterface( target, &IID_ID2D1DeviceContext,
+             (void **)&output ))) goto done;
+     sources.context = output;
++    composition_effect_update_properties( effect );
+     hr = composition_effect_graph_create_image_properties( effect->graph, output, effect->properties,
+             effect_render_source, &sources, &image );
+     if (FAILED(hr)) goto done;

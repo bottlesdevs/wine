@@ -4,8 +4,11 @@
 #include <windows.ui.composition.core.h>
 #include <windows.ui.composition.desktop.h>
 #include <windows.ui.composition.interop.h>
+#include <windows.graphics.effects.h>
+#include <windows.graphics.effects.interop.h>
 #include <DispatcherQueue.h>
 #include <d2d1_1.h>
+#include <d2d1effects.h>
 #include <d3d11.h>
 #include <wrl.h>
 #include <initializer_list>
@@ -14,6 +17,12 @@
 using namespace ABI::Windows::UI::Composition;
 using namespace Microsoft::WRL;
 using ABI::Windows::Foundation::IClosable;
+using ABI::Windows::Foundation::IPropertyValue;
+using ABI::Windows::Foundation::IPropertyValueStatics;
+using ABI::Windows::Graphics::Effects::IGraphicsEffect;
+using ABI::Windows::Graphics::Effects::IGraphicsEffectSource;
+using ABI::Windows::Graphics::Effects::IGraphicsEffectD2D1Interop;
+using ABI::Windows::Graphics::Effects::GRAPHICS_EFFECT_PROPERTY_MAPPING;
 using ABI::Windows::Foundation::TimeSpan;
 using ABI::Windows::Foundation::Numerics::Matrix3x2;
 using ABI::Windows::Foundation::Numerics::Vector2;
@@ -317,6 +326,234 @@ done:
     return success;
 }
 
+/* Property names for an effect factory. */
+class StringIterator : public RuntimeClass<ABI::Windows::Foundation::Collections::IIterator<HSTRING>>
+{
+    InspectableClass(L"Soda.StringIterator", BaseTrust)
+
+public:
+    StringIterator(const WCHAR *const *strings, UINT count) : strings(strings), count(count) {}
+    IFACEMETHODIMP get_Current(HSTRING *value) override
+    {
+        if (index >= count) return E_BOUNDS;
+        return WindowsCreateString(strings[index], static_cast<UINT32>(wcslen(strings[index])), value);
+    }
+    IFACEMETHODIMP get_HasCurrent(boolean *value) override { *value = index < count; return S_OK; }
+    IFACEMETHODIMP MoveNext(boolean *value) override { ++index; return get_HasCurrent(value); }
+
+private:
+    const WCHAR *const *strings;
+    UINT count, index = 0;
+};
+
+class StringList : public RuntimeClass<ABI::Windows::Foundation::Collections::IIterable<HSTRING>>
+{
+    InspectableClass(L"Soda.StringList", BaseTrust)
+
+public:
+    StringList(const WCHAR *const *strings, UINT count) : strings(strings), count(count) {}
+    IFACEMETHODIMP First(ABI::Windows::Foundation::Collections::IIterator<HSTRING> **value) override
+    {
+        auto iterator = Make<StringIterator>(strings, count);
+        return iterator ? iterator.CopyTo(value) : E_OUTOFMEMORY;
+    }
+
+private:
+    const WCHAR *const *strings;
+    UINT count;
+};
+
+/* Cross-fades two brushes: the second amount is animated, and an expression derives the first one from it. */
+class CrossfadeEffect : public RuntimeClass<RuntimeClassFlags<WinRtClassicComMix>, IGraphicsEffect,
+        IGraphicsEffectSource, IGraphicsEffectD2D1Interop>
+{
+    InspectableClass(L"Soda.CrossfadeEffect", BaseTrust)
+
+public:
+    HRESULT RuntimeClassInitialize(IPropertyValueStatics *statics, IGraphicsEffectSource *first, IGraphicsEffectSource *second)
+    {
+        values = statics;
+        sources[0] = first;
+        sources[1] = second;
+        return S_OK;
+    }
+    IFACEMETHODIMP get_Name(HSTRING *name) override { return WindowsCreateString(L"Crossfade", 9, name); }
+    IFACEMETHODIMP put_Name(HSTRING) override { return S_OK; }
+    IFACEMETHODIMP GetEffectId(GUID *id) override { *id = CLSID_D2D1ArithmeticComposite; return S_OK; }
+    IFACEMETHODIMP GetNamedPropertyMapping(LPCWSTR name, UINT *index, GRAPHICS_EFFECT_PROPERTY_MAPPING *mapping) override
+    {
+        *index = D2D1_ARITHMETICCOMPOSITE_PROP_COEFFICIENTS;
+        if (!wcscmp(name, L"Source1Amount"))
+            *mapping = ABI::Windows::Graphics::Effects::GRAPHICS_EFFECT_PROPERTY_MAPPING_VECTORY;
+        else if (!wcscmp(name, L"Source2Amount"))
+            *mapping = ABI::Windows::Graphics::Effects::GRAPHICS_EFFECT_PROPERTY_MAPPING_VECTORZ;
+        else return E_INVALIDARG;
+        return S_OK;
+    }
+    IFACEMETHODIMP GetPropertyCount(UINT *count) override { *count = 2; return S_OK; }
+    IFACEMETHODIMP GetProperty(UINT index, IPropertyValue **value) override
+    {
+        FLOAT coefficients[] = {0, 1, 0, 0};
+        ComPtr<IInspectable> object;
+        HRESULT hr = index == D2D1_ARITHMETICCOMPOSITE_PROP_COEFFICIENTS
+                ? values->CreateSingleArray(ARRAYSIZE(coefficients), coefficients, object.GetAddressOf())
+                : values->CreateBoolean(FALSE, object.GetAddressOf());
+        return SUCCEEDED(hr) ? object.CopyTo(value) : hr;
+    }
+    IFACEMETHODIMP GetSource(UINT index, IGraphicsEffectSource **source) override { return sources[index].CopyTo(source); }
+    IFACEMETHODIMP GetSourceCount(UINT *count) override { *count = 2; return S_OK; }
+
+private:
+    ComPtr<IPropertyValueStatics> values;
+    ComPtr<IGraphicsEffectSource> sources[2];
+};
+
+static HRESULT factory(const WCHAR *name, REFIID iid, void **result)
+{
+    HSTRING string;
+    HRESULT hr = WindowsCreateString(name, static_cast<UINT32>(wcslen(name)), &string);
+
+    if (FAILED(hr)) return hr;
+    hr = RoGetActivationFactory(string, iid, result);
+    WindowsDeleteString(string);
+    return hr;
+}
+
+static HRESULT start_animation(ICompositionObject *object, const WCHAR *property, ICompositionAnimation *animation)
+{
+    HSTRING name;
+    HRESULT hr = WindowsCreateString(property, static_cast<UINT32>(wcslen(property)), &name);
+
+    if (FAILED(hr)) return hr;
+    hr = object->StartAnimation(name, animation);
+    WindowsDeleteString(name);
+    return hr;
+}
+
+static HRESULT create_crossfade(ICompositor *compositor, ICompositionEffectBrush **result)
+{
+    static const WCHAR *const properties[] = {L"Crossfade.Source1Amount", L"Crossfade.Source2Amount"};
+    static const WCHAR *const names[] = {L"First", L"Second"};
+    static const ABI::Windows::UI::Color colors[] = {{255, 255, 0, 0}, {255, 0, 0, 255}};
+    ComPtr<ICompositionEffectSourceParameterFactory> parameters;
+    ComPtr<IPropertyValueStatics> values;
+    ComPtr<IGraphicsEffectSource> sources[2];
+    ComPtr<ICompositionEffectFactory> effects;
+    ComPtr<ICompositionEffectBrush> brush;
+    ComPtr<CrossfadeEffect> effect;
+    HSTRING string;
+    HRESULT hr = factory(L"Windows.UI.Composition.CompositionEffectSourceParameter", IID_PPV_ARGS(parameters.GetAddressOf()));
+
+    if (SUCCEEDED(hr)) hr = factory(L"Windows.Foundation.PropertyValue", IID_PPV_ARGS(values.GetAddressOf()));
+    for (int i = 0; i < 2 && SUCCEEDED(hr); ++i)
+    {
+        ComPtr<ICompositionEffectSourceParameter> parameter;
+
+        if (FAILED(hr = WindowsCreateString(names[i], static_cast<UINT32>(wcslen(names[i])), &string))) return hr;
+        hr = parameters->Create(string, parameter.GetAddressOf());
+        WindowsDeleteString(string);
+        if (SUCCEEDED(hr)) hr = parameter.As(&sources[i]);
+    }
+    if (SUCCEEDED(hr)) hr = MakeAndInitialize<CrossfadeEffect>(effect.GetAddressOf(), values.Get(), sources[0].Get(), sources[1].Get());
+    if (FAILED(hr)) return hr;
+
+    auto list = Make<StringList>(properties, ARRAYSIZE(properties));
+    if (!list) return E_OUTOFMEMORY;
+    if (FAILED(hr = compositor->CreateEffectFactoryWithProperties(effect.Get(), list.Get(), effects.GetAddressOf()))) return hr;
+    if (FAILED(hr = effects->CreateBrush(brush.GetAddressOf()))) return hr;
+    for (int i = 0; i < 2; ++i)
+    {
+        ComPtr<ICompositionColorBrush> color;
+        ComPtr<ICompositionBrush> source;
+
+        if (FAILED(hr = compositor->CreateColorBrushWithColor(colors[i], color.GetAddressOf()))) return hr;
+        if (FAILED(hr = color.As(&source))) return hr;
+        if (FAILED(hr = WindowsCreateString(names[i], static_cast<UINT32>(wcslen(names[i])), &string))) return hr;
+        hr = brush->SetSourceParameter(string, source.Get());
+        WindowsDeleteString(string);
+        if (FAILED(hr)) return hr;
+    }
+    return brush.CopyTo(result);
+}
+
+static HRESULT crossfade(ICompositor *compositor, ICompositionEffectBrush *brush, FLOAT amount, bool expression)
+{
+    static const WCHAR text[] = L"1-CompObj.Crossfade.Source2Amount";
+    ComPtr<IScalarKeyFrameAnimation> scalar;
+    ComPtr<IExpressionAnimation> formula;
+    ComPtr<IKeyFrameAnimation> key_frame;
+    ComPtr<ICompositionAnimation> animation, derived;
+    ComPtr<ICompositionObject> object;
+    HSTRING string;
+    HRESULT hr = ComPtr<ICompositionEffectBrush>(brush).As(&object);
+
+    if (SUCCEEDED(hr)) hr = compositor->CreateScalarKeyFrameAnimation(scalar.GetAddressOf());
+    if (SUCCEEDED(hr)) hr = scalar->InsertKeyFrame(0.0f, 0.0f);
+    if (SUCCEEDED(hr)) hr = scalar->InsertKeyFrame(1.0f, amount);
+    if (SUCCEEDED(hr)) hr = scalar.As(&key_frame);
+    if (SUCCEEDED(hr)) hr = key_frame->put_Duration(TimeSpan{10000});
+    if (SUCCEEDED(hr)) hr = scalar.As(&animation);
+    if (SUCCEEDED(hr)) hr = start_animation(object.Get(), L"Crossfade.Source2Amount", animation.Get());
+    if (FAILED(hr) || !expression) return hr;
+
+    if (FAILED(hr = WindowsCreateString(text, ARRAYSIZE(text) - 1, &string))) return hr;
+    hr = compositor->CreateExpressionAnimationWithExpression(string, formula.GetAddressOf());
+    WindowsDeleteString(string);
+    if (SUCCEEDED(hr)) hr = formula.As(&derived);
+    if (FAILED(hr) || FAILED(hr = WindowsCreateString(L"CompObj", 7, &string))) return hr;
+    hr = derived->SetReferenceParameter(string, object.Get());
+    WindowsDeleteString(string);
+    return SUCCEEDED(hr) ? start_animation(object.Get(), L"Crossfade.Source1Amount", derived.Get()) : hr;
+}
+
+static bool render_crossfade(ICompositor *compositor, Core::ICompositorController *controller, HWND window)
+{
+    static const struct { const char *name; FLOAT amount; bool animate, expression; } scenes[] =
+    {
+        {"effect", 0, false, false},
+        {"effect-animated", 1, true, true},
+        {"effect-second-only", 1, true, false},
+        {"effect-back", 0, true, true},
+    };
+    static DWORD pixels[window_width * window_height];
+    ComPtr<Desktop::ICompositorDesktopInterop> desktop;
+    ComPtr<Desktop::IDesktopWindowTarget> desktop_target;
+    ComPtr<ICompositionTarget> target;
+
+    if (FAILED(ComPtr<ICompositor>(compositor).As(&desktop)) ||
+            FAILED(desktop->CreateDesktopWindowTarget(window, TRUE, desktop_target.GetAddressOf())) ||
+            FAILED(desktop_target.As(&target))) return false;
+    for (const auto &scene : scenes)
+    {
+        ComPtr<ICompositionEffectBrush> brush;
+        ComPtr<ICompositionObject> object;
+        ComPtr<ICompositionBrush> base;
+        ComPtr<ISpriteVisual> sprite;
+        ComPtr<IContainerVisual> root;
+        ComPtr<IVisualCollection> children;
+        ComPtr<IVisual> root_visual, visual;
+        HRESULT hr = create_crossfade(compositor, brush.GetAddressOf());
+
+        printf("case=%s-create hr=%#lx\n", scene.name, hr);
+        if (FAILED(hr) || FAILED(brush.As(&base)) || FAILED(brush.As(&object)) ||
+                FAILED(compositor->CreateContainerVisual(root.GetAddressOf())) || FAILED(root.As(&root_visual)) ||
+                FAILED(root->get_Children(children.GetAddressOf())) ||
+                FAILED(compositor->CreateSpriteVisual(sprite.GetAddressOf())) || FAILED(sprite.As(&visual)) ||
+                FAILED(sprite->put_Brush(base.Get())) || FAILED(root_visual->put_Size({128.0f, 96.0f})) ||
+                FAILED(visual->put_Size({40.0f, 30.0f})) || FAILED(visual->put_Offset({30.0f, 20.0f, 0.0f})) ||
+                FAILED(children->InsertAtTop(visual.Get())) || FAILED(target->put_Root(root_visual.Get()))) return false;
+        if (scene.animate)
+            printf("case=%s-start hr=%#lx\n", scene.name, crossfade(compositor, brush.Get(), scene.amount, scene.expression));
+        if (FAILED(controller->Commit())) return false;
+        pump(200);
+        if (!capture(window, pixels)) return false;
+        show_area(scene.name, pixels);
+    }
+    target->put_Root(nullptr);
+    controller->Commit();
+    return true;
+}
+
 int main()
 {
     const WCHAR class_name[] = L"Windows.UI.Composition.Core.CompositorController";
@@ -353,6 +590,7 @@ int main()
         UpdateWindow(window);
         pump(100);
         if (!render(compositor.Get(), controller.Get(), surface.Get(), window)) failed = true;
+        if (!render_crossfade(compositor.Get(), controller.Get(), window)) failed = true;
         printf("case=finished failed=%d\n", failed);
         DestroyWindow(window);
     }
