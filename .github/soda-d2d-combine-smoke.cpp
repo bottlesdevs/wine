@@ -12,9 +12,10 @@ struct Recorder : public ID2D1SimplifiedGeometrySink
     ID2D1GeometrySink *sink;
     unsigned int fill_modes, figures, closed, beziers;
     D2D1_FILL_MODE fill_mode;
+    bool filled;
 
     explicit Recorder(ID2D1GeometrySink *target)
-        : sink(target), fill_modes(0), figures(0), closed(0), beziers(0), fill_mode(D2D1_FILL_MODE_ALTERNATE) {}
+        : sink(target), fill_modes(0), figures(0), closed(0), beziers(0), fill_mode(D2D1_FILL_MODE_ALTERNATE), filled(false) {}
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void **) { return E_NOINTERFACE; }
     ULONG STDMETHODCALLTYPE AddRef() { return 2; }
     ULONG STDMETHODCALLTYPE Release() { return 1; }
@@ -22,8 +23,9 @@ struct Recorder : public ID2D1SimplifiedGeometrySink
     void STDMETHODCALLTYPE SetSegmentFlags(D2D1_PATH_SEGMENT flags) { sink->SetSegmentFlags(flags); }
     void STDMETHODCALLTYPE BeginFigure(D2D1_POINT_2F start, D2D1_FIGURE_BEGIN begin)
     {
-        CHECK(begin == D2D1_FIGURE_BEGIN_FILLED);
-        ++figures;
+        /* Windows also gives lines without an area, where the sources only touch. */
+        filled = begin == D2D1_FIGURE_BEGIN_FILLED;
+        figures += filled;
         sink->BeginFigure(start, begin);
     }
     void STDMETHODCALLTYPE AddLines(const D2D1_POINT_2F *points, UINT32 count) { sink->AddLines(points, count); }
@@ -32,7 +34,7 @@ struct Recorder : public ID2D1SimplifiedGeometrySink
         beziers += count;
         sink->AddBeziers(segments, count);
     }
-    void STDMETHODCALLTYPE EndFigure(D2D1_FIGURE_END end) { closed += end == D2D1_FIGURE_END_CLOSED; sink->EndFigure(end); }
+    void STDMETHODCALLTYPE EndFigure(D2D1_FIGURE_END end) { closed += filled && end == D2D1_FIGURE_END_CLOSED; sink->EndFigure(end); }
     HRESULT STDMETHODCALLTYPE Close() { return E_FAIL; }
 };
 
@@ -46,7 +48,8 @@ struct Expected
 };
 
 static void combine(const char *name, ID2D1Geometry *a, ID2D1Geometry *b, D2D1_COMBINE_MODE mode,
-        const D2D1_MATRIX_3X2_F *transform, const D2D1_POINT_2F *probes, const Expected &expected)
+        const D2D1_MATRIX_3X2_F *transform, const D2D1_POINT_2F *probes, const Expected &expected,
+        float tolerance = 0.05f)
 {
     ID2D1PathGeometry *path;
     ID2D1GeometrySink *sink;
@@ -58,7 +61,7 @@ static void combine(const char *name, ID2D1Geometry *a, ID2D1Geometry *b, D2D1_C
     CHECK(SUCCEEDED(path->Open(&sink)));
     {
         Recorder recorder(sink);
-        hr = a->CombineWithGeometry(b, mode, transform, 0.05f, &recorder);
+        hr = a->CombineWithGeometry(b, mode, transform, tolerance, &recorder);
         CHECK(hr == S_OK);
         CHECK(recorder.figures == recorder.closed);
         CHECK(sink->Close() == S_OK);
@@ -159,6 +162,7 @@ int main()
         ID2D1Geometry *a = rectangle(0, 0, 200, 32);
         CHECK(SUCCEEDED(factory->CreateRoundedRectangleGeometry(&rounded, &b)));
         for (i = 0; i < 4; ++i) combine("tab", a, b, modes[i], NULL, probes, expected[i]);
+        for (i = 0; i < 4; ++i) combine("tab without tolerance", a, b, modes[i], NULL, probes, expected[i], 0.0f);
         a->Release();
         b->Release();
     }
