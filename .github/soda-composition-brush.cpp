@@ -457,7 +457,7 @@ static HRESULT create_crossfade(ICompositor *compositor, ICompositionEffectBrush
     if (SUCCEEDED(hr)) hr = MakeAndInitialize<CrossfadeEffect>(effect.GetAddressOf(), values.Get(), sources[0].Get(), sources[1].Get());
     if (FAILED(hr)) return hr;
 
-    auto list = Make<StringList>(properties, ARRAYSIZE(properties));
+    auto list = Make<StringList>(properties, static_cast<UINT>(ARRAYSIZE(properties)));
     if (!list) return E_OUTOFMEMORY;
     if (FAILED(hr = compositor->CreateEffectFactoryWithProperties(effect.Get(), list.Get(), effects.GetAddressOf()))) return hr;
     if (FAILED(hr = effects->CreateBrush(brush.GetAddressOf()))) return hr;
