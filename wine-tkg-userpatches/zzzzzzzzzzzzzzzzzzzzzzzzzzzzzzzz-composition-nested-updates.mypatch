@@ -1,0 +1,170 @@
+--- a/dlls/windows.ui/composition.c
++++ b/dlls/windows.ui/composition.c
+@@ -695,6 +695,7 @@
+     UINT64 next_handler;
+     ICompositor *compositor;
+     IUnknown *device;
++    void *updating;
+     LONG ref;
+ };
+ 
+@@ -12250,6 +12251,7 @@
+         if (impl->context) ID2D1DeviceContext_Release( impl->context );
+         ID2D1Device_Release( impl->device );
+         ICompositor_Release( impl->compositor );
++        drawing_surface_unlock_device( impl );
+         ICompositionGraphicsDevice_Release( impl->graphics_device );
+         free( impl );
+     }
+@@ -12475,6 +12477,40 @@
+     return S_OK;
+ }
+ 
++static HRESULT drawing_surface_update_tiles( struct composition_drawing_surface *surface );
++static HRESULT drawing_surface_publish_bitmap( struct composition_drawing_surface *surface );
++
++/* only one surface of a graphics device can be drawn at a time */
++static BOOL drawing_surface_lock_device( struct composition_drawing_surface *surface )
++{
++    struct composition_graphics_device *device = impl_from_ICompositionGraphicsDevice( surface->graphics_device );
++    void *previous = InterlockedCompareExchangePointer( &device->updating, surface, NULL );
++
++    return !previous || previous == surface;
++}
++
++static void drawing_surface_unlock_device( struct composition_drawing_surface *surface )
++{
++    struct composition_graphics_device *device = impl_from_ICompositionGraphicsDevice( surface->graphics_device );
++
++    InterlockedCompareExchangePointer( &device->updating, NULL, surface );
++}
++
++/* a new update on the same surface also ends the previous one */
++static HRESULT drawing_surface_finish_update( struct composition_drawing_surface *surface )
++{
++    HRESULT hr = S_OK;
++
++    if (!surface->drawing) return S_OK;
++    surface->drawing = FALSE;
++    if (surface->d2d_update && !surface->suspended)
++        hr = ID2D1DeviceContext_EndDraw( surface->context, NULL, NULL );
++    surface->suspended = FALSE;
++    surface->d2d_update = FALSE;
++    if (FAILED(hr) || !surface->bitmap) return hr;
++    return surface->virtual ? drawing_surface_update_tiles( surface ) : drawing_surface_publish_bitmap( surface );
++}
++
+ static HRESULT WINAPI composition_drawing_surface_interop_BeginDraw( ICompositionDrawingSurfaceInterop *iface,
+         const RECT *update_rect, REFIID iid, void **update_object, POINT *update_offset )
+ {
+@@ -12482,6 +12518,7 @@
+     D2D1_BITMAP_PROPERTIES1 desc = {0};
+     D2D1_COLOR_F clear = {0.0f, 0.0f, 0.0f, 0.0f};
+     D2D1_SIZE_U bitmap_size, size;
++    BOOL clear_bitmap = impl->virtual;
+     IDXGISurface *surface;
+     HRESULT hr;
+ 
+@@ -12492,15 +12529,20 @@
+     if (update_offset) update_offset->x = update_offset->y = 0;
+     if (!IsEqualGUID( iid, &IID_IDXGISurface ) && !IsEqualGUID( iid, &IID_ID2D1DeviceContext ))
+         return E_NOINTERFACE;
+-    if (impl->drawing) return D2DERR_WRONG_STATE;
+     if (update_rect && (update_rect->left < 0 || update_rect->top < 0 ||
+             update_rect->right <= update_rect->left || update_rect->bottom <= update_rect->top ||
+             update_rect->right > impl->size.Width || update_rect->bottom > impl->size.Height))
+         return E_INVALIDARG;
+     if (impl->virtual && !update_rect) return E_INVALIDARG;
+-    if (FAILED(hr = drawing_surface_update_device( impl ))) return hr;
++    /* the first update has to cover the whole surface */
++    if (!impl->virtual && update_rect && !impl->drawing && !impl->committed_bitmap &&
++            (update_rect->left || update_rect->top || update_rect->right < impl->size.Width ||
++            update_rect->bottom < impl->size.Height)) return E_INVALIDARG;
++    if (!drawing_surface_lock_device( impl )) return COR_E_INVALIDOPERATION;
++    if (FAILED(hr = drawing_surface_finish_update( impl ))) goto failed;
++    if (FAILED(hr = drawing_surface_update_device( impl ))) goto failed;
+     if (!impl->context && FAILED(hr = ID2D1Device_CreateDeviceContext( impl->device,
+-            D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &impl->context ))) return hr;
++            D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &impl->context ))) goto failed;
+     if (impl->virtual)
+     {
+         size.width = update_rect->right - update_rect->left;
+@@ -12527,11 +12569,15 @@
+         desc.dpiX = desc.dpiY = 96.0f;
+         desc.bitmapOptions = D2D1_BITMAP_OPTIONS_TARGET;
+         if (FAILED(hr = ID2D1DeviceContext_CreateBitmap( impl->context, size, NULL, 0,
+-                &desc, &impl->bitmap ))) return hr;
++                &desc, &impl->bitmap ))) goto failed;
++        clear_bitmap = TRUE;
++    }
++    if (clear_bitmap)
++    {
+         ID2D1DeviceContext_SetTarget( impl->context, (ID2D1Image *)impl->bitmap );
+         ID2D1DeviceContext_BeginDraw( impl->context );
+         ID2D1DeviceContext_Clear( impl->context, &clear );
+-        if (FAILED(hr = ID2D1DeviceContext_EndDraw( impl->context, NULL, NULL ))) return hr;
++        if (FAILED(hr = ID2D1DeviceContext_EndDraw( impl->context, NULL, NULL ))) goto failed;
+     }
+     if (IsEqualGUID( iid, &IID_ID2D1DeviceContext ))
+     {
+@@ -12542,7 +12588,7 @@
+     }
+     else
+     {
+-        if (FAILED(hr = ID2D1Bitmap1_GetSurface( impl->bitmap, &surface ))) return hr;
++        if (FAILED(hr = ID2D1Bitmap1_GetSurface( impl->bitmap, &surface ))) goto failed;
+         *update_object = surface;
+     }
+     impl->drawing = TRUE;
+@@ -12554,6 +12600,10 @@
+     else
+         *update_offset = (POINT){impl->update_rect.left, impl->update_rect.top};
+     return S_OK;
++
++failed:
++    drawing_surface_unlock_device( impl );
++    return hr;
+ }
+ 
+ static struct composition_drawing_surface *drawing_surface_from_composition_surface(
+@@ -13856,16 +13906,8 @@
+ 
+     FIXME( "iface %p.\n", iface );
+     if (!impl->drawing) return COR_E_INVALIDOPERATION;
+-    impl->drawing = FALSE;
+-    hr = S_OK;
+-    if (impl->d2d_update && !impl->suspended)
+-        hr = ID2D1DeviceContext_EndDraw( impl->context, NULL, NULL );
+-    impl->suspended = FALSE;
+-    impl->d2d_update = FALSE;
+-    if (FAILED(hr)) return hr;
+-    if (!impl->bitmap) return S_OK;
+-    if (impl->virtual) hr = drawing_surface_update_tiles( impl );
+-    else hr = drawing_surface_publish_bitmap( impl );
++    hr = drawing_surface_finish_update( impl );
++    drawing_surface_unlock_device( impl );
+     if (SUCCEEDED(hr)) compositor_notify_commit_needed( impl_from_ICompositor( impl->compositor ) );
+     return hr;
+ }
+@@ -13928,7 +13970,8 @@
+     struct composition_drawing_surface *impl = impl_from_ICompositionDrawingSurfaceInterop( iface );
+ 
+     FIXME( "iface %p.\n", iface );
+-    if (!impl->drawing || !impl->suspended) return D2DERR_WRONG_STATE;
++    if (!impl->drawing || !impl->suspended) return COR_E_INVALIDOPERATION;
++    if (!drawing_surface_lock_device( impl ) && !impl->virtual) return COR_E_INVALIDOPERATION;
+     if (impl->d2d_update)
+     {
+         ID2D1DeviceContext_SetTarget( impl->context, (ID2D1Image *)impl->bitmap );
+@@ -13944,9 +13987,10 @@
+     HRESULT hr;
+ 
+     FIXME( "iface %p.\n", iface );
+-    if (!impl->drawing || impl->suspended) return D2DERR_WRONG_STATE;
++    if (!impl->drawing || impl->suspended) return COR_E_INVALIDOPERATION;
+     if (impl->d2d_update && FAILED(hr = ID2D1DeviceContext_EndDraw( impl->context, NULL, NULL ))) return hr;
+     impl->suspended = TRUE;
++    drawing_surface_unlock_device( impl );
+     return S_OK;
+ }
+ 

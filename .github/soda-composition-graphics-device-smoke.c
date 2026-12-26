@@ -211,8 +211,9 @@ int main(void)
                 {
                     ID2D1DeviceContext *nested = NULL;
                     check(ICompositionDrawingSurfaceInterop_BeginDraw(surface_interop, NULL,
-                          &IID_ID2D1DeviceContext, (void **)&nested, &offset) == D2DERR_WRONG_STATE);
-                    check(nested == NULL);
+                          &IID_ID2D1DeviceContext, (void **)&nested, &offset) == S_OK);
+                    check(nested != NULL);
+                    if (nested) ID2D1DeviceContext_Release(nested);
                 }
                 ID2D1DeviceContext_Release(context);
                 context = NULL;
