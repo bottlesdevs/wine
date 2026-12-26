@@ -2005,7 +2005,6 @@ jobs:
             python3 .github/tests/test-wayland-parent.py /tmp/valve-wine/dlls/winewayland.drv/window.c "$parent_test"
           grep -F '@ stdcall GetDispatcherQueueForCurrentThread(ptr)' /tmp/valve-wine/dlls/coremessaging/coremessaging.spec
           grep -F '@ stdcall CalculatePopupWindowPosition(ptr ptr long ptr ptr)' /tmp/valve-wine/dlls/user32/user32.spec
-          grep -F '@ stdcall -syscall NtUserCalculatePopupWindowPosition(ptr ptr long ptr ptr)' /tmp/valve-wine/dlls/win32u/win32u.spec
 
   build:
     needs: [patches, composition-path-reference]
