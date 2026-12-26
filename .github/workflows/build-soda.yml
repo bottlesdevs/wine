@@ -114,6 +114,7 @@ env:
     Soda 11.0-41 Experimental, codenamed Windows Escape, fixes a crash in Word and Excel during startup, reproduced with Eagle Tracing enabled. It remains a prerelease.
 
     - Fixed registry change notifications overwriting the caller's stack after returning, which crashed Office at startup.
+    - Fixed programs failing to start while the previous Wine session was closing.
     - Fixed Eagle recording the wrong image for programs that exit quickly.
     - Eagle now records the stack addresses removed before a call to a null address.
 
