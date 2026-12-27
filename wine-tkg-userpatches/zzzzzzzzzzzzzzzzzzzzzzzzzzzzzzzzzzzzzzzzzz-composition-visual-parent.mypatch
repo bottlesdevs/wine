@@ -1,0 +1,110 @@
+--- a/dlls/windows.ui/composition.c
++++ b/dlls/windows.ui/composition.c
+@@ -756,6 +756,8 @@
+ };
+ static CRITICAL_SECTION visual_graph_cs = { &visual_graph_cs_debug, -1, 0, 0, 0, 0 };
+ static BOOL visual_contains(IVisual *visual, IVisual *target, UINT depth);
++static struct visual_collection *visual_get_container( IVisual *visual );
++static void visual_set_container( IVisual *visual, struct visual_collection *container );
+ 
+ struct visual_collection
+ {
+@@ -806,6 +808,9 @@
+ 
+     if (!ref)
+     {
++        EnterCriticalSection( &visual_graph_cs );
++        for (i = 0; i < impl->count; ++i) visual_set_container( impl->items[i], NULL );
++        LeaveCriticalSection( &visual_graph_cs );
+         for (i = 0; i < impl->count; ++i) IVisual_Release( impl->items[i] );
+         if (impl->dcomp_parent) IDCompositionVisual_Release( impl->dcomp_parent );
+         free( impl->items );
+@@ -869,6 +874,8 @@
+     if (!child) return E_INVALIDARG;
+     EnterCriticalSection(&visual_graph_cs);
+     if (index > impl->count) hr = E_INVALIDARG;
++    /* A visual has one parent, Windows wants it removed from there first. */
++    else if (visual_get_container(child)) hr = E_INVALIDARG;
+     else if (impl->owner && visual_contains(child, impl->owner, 0)) hr = E_INVALIDARG;
+     else if (FAILED(hr = visual_collection_reserve(impl))) {}
+     else
+@@ -877,6 +884,7 @@
+                 (impl->count - index) * sizeof(*impl->items));
+         IVisual_AddRef(child);
+         impl->items[index] = child;
++        visual_set_container(child, impl);
+         ++impl->count;
+         if (impl->dcomp_parent && (dcomp_child = dcomp_visual_from_visual(child)))
+         {
+@@ -934,6 +942,7 @@
+             IDCompositionVisual *dcomp_child = dcomp_visual_from_visual( child );
+             if (dcomp_child) IDCompositionVisual_RemoveVisual( impl->dcomp_parent, dcomp_child );
+         }
++        visual_set_container( impl->items[i], NULL );
+         IVisual_Release( impl->items[i] );
+         memmove( impl->items + i, impl->items + i + 1,
+                  (impl->count - i - 1) * sizeof(*impl->items) );
+@@ -948,7 +957,11 @@
+     struct visual_collection *impl = impl_from_IVisualCollection( iface );
+ 
+     if (impl->dcomp_parent) IDCompositionVisual_RemoveAllVisuals( impl->dcomp_parent );
+-    while (impl->count) IVisual_Release( impl->items[--impl->count] );
++    while (impl->count)
++    {
++        visual_set_container( impl->items[--impl->count], NULL );
++        IVisual_Release( impl->items[impl->count] );
++    }
+     return S_OK;
+ }
+ 
+@@ -1323,6 +1336,7 @@
+     IContainerVisual IContainerVisual_iface;
+     ICompositionObject ICompositionObject_iface;
+     IDCompositionVisual *dcomp_visual;
++    struct visual_collection *container;
+     IVisualCollection *children;
+     ICompositionPropertySet *properties;
+     ICompositor *compositor;
+@@ -1915,8 +1929,25 @@
+ 
+ static HRESULT WINAPI visual_get_Parent( IVisual *iface, IContainerVisual **value )
+ {
++    struct sprite_visual *impl = sprite_visual_from_IVisual( iface ), *parent;
++    LONG ref;
++
++    TRACE( "iface %p, value %p.\n", iface, value );
+     if (!value) return E_POINTER;
+     *value = NULL;
++    EnterCriticalSection( &visual_graph_cs );
++    if (impl->container && impl->container->owner)
++    {
++        parent = sprite_visual_from_IVisual( impl->container->owner );
++        /* The parent isn't referenced, it can already be on its way out. */
++        for (ref = ReadNoFence( &parent->ref ); ref > 0; ref = ReadNoFence( &parent->ref ))
++        {
++            if (InterlockedCompareExchange( &parent->ref, ref + 1, ref ) != ref) continue;
++            *value = &parent->IContainerVisual_iface;
++            break;
++        }
++    }
++    LeaveCriticalSection( &visual_graph_cs );
+     return S_OK;
+ }
+ 
+@@ -7580,6 +7611,16 @@
+     return source;
+ }
+ 
++static struct visual_collection *visual_get_container( IVisual *visual )
++{
++    return visual->lpVtbl == &visual_vtbl ? sprite_visual_from_IVisual( visual )->container : NULL;
++}
++
++static void visual_set_container( IVisual *visual, struct visual_collection *container )
++{
++    if (visual->lpVtbl == &visual_vtbl) sprite_visual_from_IVisual( visual )->container = container;
++}
++
+ static BOOL visual_contains(IVisual *visual, IVisual *target, UINT depth)
+ {
+     struct sprite_visual *impl;
