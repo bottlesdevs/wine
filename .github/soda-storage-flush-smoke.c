@@ -8,6 +8,7 @@
  */
 
 #define COBJMACROS
+#define CONST_VTABLE
 #include <initguid.h>
 #include <windows.h>
 #include <objbase.h>

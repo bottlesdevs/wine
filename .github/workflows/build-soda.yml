@@ -3406,6 +3406,24 @@ jobs:
           grep -Fx 'reopen:ok' /tmp/soda-file-security-smoke.log
           "$runner_dir/bin/wineserver" -w
 
+      - name: verify storage flushes and relative security descriptors
+        shell: xvfb-run -a bash --noprofile --norc -e -o pipefail {0}
+        timeout-minutes: 5
+        working-directory: /home/runner/work/wine-tkg-git/wine-tkg-git/
+        run: |
+          runner_dir="$(find non-makepkg-builds -mindepth 1 -maxdepth 1 -type d -name 'wine-tkg-*' -print -quit)"
+          test -n "$runner_dir"
+          export WINEDEBUG=-all WINEARCH=win64 WINEPREFIX="$RUNNER_TEMP/soda-storage-prefix"
+          "$runner_dir/bin/wineboot" -u
+          for arch in x86_64 i686; do
+            for name in storage-flush relative-security-descriptor; do
+              "$arch-w64-mingw32-gcc" "$GITHUB_WORKSPACE/.github/soda-$name-smoke.c" -O2 -Wall -Werror \
+                -o "$RUNNER_TEMP/soda-$name-$arch.exe" -lole32 -luuid -ladvapi32
+              "$runner_dir/bin/wine" "$RUNNER_TEMP/soda-$name-$arch.exe" | tr -d '\r'
+            done
+          done
+          "$runner_dir/bin/wineserver" -w
+
       - name: verify OpenXR outside Steam
         shell: xvfb-run -a bash --noprofile --norc -e -o pipefail {0}
         timeout-minutes: 5

@@ -43,7 +43,7 @@ int main( void )
     check( proc != NULL, "ntdll has RtlValidRelativeSecurityDescriptor" );
     if (!proc) return 1;
 
-    for (i = 0; i < ARRAY_SIZE(texts); i++)
+    for (i = 0; i < ARRAYSIZE( texts ); i++)
     {
         PSECURITY_DESCRIPTOR descr = NULL;
         ULONG size = 0;
