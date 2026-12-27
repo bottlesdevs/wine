@@ -165,6 +165,41 @@ static void trigger(ICompositor *compositor)
     check(sprite != NULL);
     if (sprite) ISpriteVisual_Release(sprite);
 }
+
+/* Every change asks for a commit, once until the next one. */
+static void check_visual_changes(ICompositorController *controller, ICompositor *compositor, struct handler *handler)
+{
+    static const WCHAR opacity[] = L"Opacity";
+    IScalarKeyFrameAnimation *scalar = NULL;
+    ICompositionAnimation *animation = NULL;
+    ICompositionObject *object = NULL;
+    ISpriteVisual *sprite = NULL;
+    IVisual *visual = NULL;
+    HSTRING name = NULL;
+    LONG calls;
+    check(ICompositor_CreateSpriteVisual(compositor, &sprite) == S_OK);
+    check(ICompositor_CreateScalarKeyFrameAnimation(compositor, &scalar) == S_OK);
+    if (!sprite || !scalar) return;
+    check(ISpriteVisual_QueryInterface(sprite, &IID_IVisual, (void **)&visual) == S_OK);
+    check(ISpriteVisual_QueryInterface(sprite, &IID_ICompositionObject, (void **)&object) == S_OK);
+    check(IScalarKeyFrameAnimation_QueryInterface(scalar, &IID_ICompositionAnimation, (void **)&animation) == S_OK);
+    check(IScalarKeyFrameAnimation_InsertKeyFrame(scalar, 1.0f, 0.0f) == S_OK);
+    check(WindowsCreateString(opacity, ARRAYSIZE(opacity) - 1, &name) == S_OK);
+    check(ICompositorController_Commit(controller) == S_OK);
+    calls = handler->calls;
+    check(IVisual_put_Opacity(visual, 1.0f) == S_OK && handler->calls == calls);
+    check(IVisual_put_Opacity(visual, 0.5f) == S_OK && handler->calls == calls + 1);
+    check(IVisual_put_Opacity(visual, 0.25f) == S_OK && handler->calls == calls + 1);
+    check(ICompositorController_Commit(controller) == S_OK);
+    check(ICompositionObject_StartAnimation(object, name, animation) == S_OK && handler->calls == calls + 2);
+    WindowsDeleteString(name);
+    ICompositionAnimation_Release(animation);
+    IScalarKeyFrameAnimation_Release(scalar);
+    ICompositionObject_Release(object);
+    IVisual_Release(visual);
+    ISpriteVisual_Release(sprite);
+}
+
 struct trigger_context
 {
     ICompositor *compositor;
@@ -198,12 +233,16 @@ int main(void)
     trigger(compositor);
     check(a.calls == 1 && b.calls == 0 && a.ref == 1 && b.ref == 2);
     trigger(compositor);
+    check(b.calls == 0);
+    check(ICompositorController_Commit(controller) == S_OK);
+    trigger(compositor);
     check(a.calls == 1 && b.calls == 1);
     check(ICompositorController_remove_CommitNeeded(controller, b.token) == S_OK);
     ITypedEventHandler_CompositorController_IInspectable_Release(&a.iface);
     ITypedEventHandler_CompositorController_IInspectable_Release(&b.iface);
     check(a.destroyed == 1 && b.destroyed == 1);
 
+    check(ICompositorController_Commit(controller) == S_OK);
     initialize_handler(&a, controller);
     initialize_handler(&b, controller);
     a.fail = TRUE;
@@ -232,6 +271,15 @@ int main(void)
         CloseHandle(reentries[i].thread);
     }
 
+    check(ICompositorController_Commit(controller) == S_OK);
+    initialize_handler(&a, controller);
+    check(ICompositorController_add_CommitNeeded(controller, &a.iface, &a.token) == S_OK);
+    check_visual_changes(controller, compositor, &a);
+    check(ICompositorController_remove_CommitNeeded(controller, a.token) == S_OK);
+    ITypedEventHandler_CompositorController_IInspectable_Release(&a.iface);
+    check(a.destroyed == 1);
+
+    check(ICompositorController_Commit(controller) == S_OK);
     initialize_handler(&a, controller);
     a.entered = CreateEventW(NULL, TRUE, FALSE, NULL);
     a.proceed = CreateEventW(NULL, TRUE, FALSE, NULL);

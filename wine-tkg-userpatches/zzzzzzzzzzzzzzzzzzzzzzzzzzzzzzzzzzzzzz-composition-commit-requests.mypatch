@@ -1,0 +1,166 @@
+--- a/dlls/windows.ui/composition.c
++++ b/dlls/windows.ui/composition.c
+@@ -1117,6 +1117,8 @@
+     visual_collection_iterable_First,
+ };
+ 
++static void visual_collection_changed( IVisualCollection *iface );
++
+ static HRESULT WINAPI visual_collection_InsertAbove( IVisualCollection *iface,
+         IVisual *child, IVisual *sibling )
+ {
+@@ -1125,6 +1127,7 @@
+     EnterCriticalSection(&visual_graph_cs);
+     hr = visual_collection_InsertAbove_locked(iface, child, sibling);
+     LeaveCriticalSection(&visual_graph_cs);
++    if (SUCCEEDED(hr)) visual_collection_changed(iface);
+     return hr;
+ }
+ 
+@@ -1136,6 +1139,7 @@
+     EnterCriticalSection(&visual_graph_cs);
+     hr = visual_collection_InsertBelow_locked(iface, child, sibling);
+     LeaveCriticalSection(&visual_graph_cs);
++    if (SUCCEEDED(hr)) visual_collection_changed(iface);
+     return hr;
+ }
+ 
+@@ -1146,6 +1150,7 @@
+     EnterCriticalSection(&visual_graph_cs);
+     hr = visual_collection_InsertAtTop_locked(iface, child);
+     LeaveCriticalSection(&visual_graph_cs);
++    if (SUCCEEDED(hr)) visual_collection_changed(iface);
+     return hr;
+ }
+ 
+@@ -1156,6 +1161,7 @@
+     EnterCriticalSection(&visual_graph_cs);
+     hr = visual_collection_InsertAtBottom_locked(iface, child);
+     LeaveCriticalSection(&visual_graph_cs);
++    if (SUCCEEDED(hr)) visual_collection_changed(iface);
+     return hr;
+ }
+ 
+@@ -1166,6 +1172,7 @@
+     EnterCriticalSection(&visual_graph_cs);
+     hr = visual_collection_Remove_locked(iface, child);
+     LeaveCriticalSection(&visual_graph_cs);
++    if (SUCCEEDED(hr)) visual_collection_changed(iface);
+     return hr;
+ }
+ 
+@@ -1176,6 +1183,7 @@
+     EnterCriticalSection(&visual_graph_cs);
+     hr = visual_collection_RemoveAll_locked(iface);
+     LeaveCriticalSection(&visual_graph_cs);
++    if (SUCCEEDED(hr)) visual_collection_changed(iface);
+     return hr;
+ }
+ 
+@@ -1610,8 +1618,8 @@
+     return i;
+ }
+ 
+-static HRESULT WINAPI sprite_visual_composition_object_StartAnimation( ICompositionObject *iface,
+-        HSTRING name, ICompositionAnimation *animation )
++static HRESULT sprite_visual_start_animation( ICompositionObject *iface, HSTRING name,
++        ICompositionAnimation *animation )
+ {
+     struct sprite_visual *impl = sprite_visual_from_ICompositionObject( iface );
+     const WCHAR *property;
+@@ -1680,6 +1688,15 @@
+     return S_OK;
+ }
+ 
++static HRESULT WINAPI sprite_visual_composition_object_StartAnimation( ICompositionObject *iface,
++        HSTRING name, ICompositionAnimation *animation )
++{
++    HRESULT hr = sprite_visual_start_animation( iface, name, animation );
++
++    if (SUCCEEDED(hr)) composition_object_changed( sprite_visual_from_ICompositionObject( iface )->compositor );
++    return hr;
++}
++
+ static HRESULT WINAPI sprite_visual_composition_object_StopAnimation( ICompositionObject *iface,
+         HSTRING name )
+ {
+@@ -1769,6 +1786,7 @@
+         }
+         else IDCompositionVisual_SetContent( impl->dcomp_visual, NULL );
+     }
++    composition_object_changed( impl->compositor );
+     return S_OK;
+ }
+ 
+@@ -1835,6 +1853,13 @@
+     return TRUE;
+ }
+ 
++static void visual_collection_changed( IVisualCollection *iface )
++{
++    IVisual *owner = impl_from_IVisualCollection( iface )->owner;
++
++    if (owner) composition_object_changed( sprite_visual_from_IVisual( owner )->compositor );
++}
++
+ #define VISUAL_PROPERTY(name, type, field) \
+     static HRESULT WINAPI visual_get_##name( IVisual *iface, type *value ) \
+     { \
+@@ -1847,6 +1872,7 @@
+         struct sprite_visual *impl = sprite_visual_from_IVisual(iface); \
+         if (visual_property_equal(L## #name,&impl->field,&value,sizeof(value))) return S_OK; \
+         impl->field = value; \
++        composition_object_changed( impl->compositor ); \
+         return visual_apply_implicit_animation(impl,L## #name); \
+     }
+ 
+@@ -1883,6 +1909,7 @@
+     if (value) ICompositionClip_AddRef( value );
+     if (impl->clip) ICompositionClip_Release( impl->clip );
+     impl->clip = value;
++    composition_object_changed( impl->compositor );
+     return S_OK;
+ }
+ 
+@@ -9806,6 +9833,7 @@
+     impl->bindings[index] = copy;
+     LeaveCriticalSection( &impl->cs );
+     if (previous) IExpressionAnimation_Release( previous );
++    composition_object_changed( impl->compositor );
+     return S_OK;
+ }
+ 
+@@ -14716,6 +14744,7 @@
+     IClosable IClosable_iface;
+     ICompositor *compositor;
+     struct list commit_handlers;
++    BOOL commit_requested;
+     LONG ref;
+ };
+ 
+@@ -14857,6 +14886,9 @@
+     HRESULT hr;
+ 
+     FIXME( "iface %p.\n", iface );
++    EnterCriticalSection( &controller_cs );
++    impl_from_ICompositorController( iface )->commit_requested = FALSE;
++    LeaveCriticalSection( &controller_cs );
+     LIST_FOR_EACH_ENTRY( target, &compositor->targets, struct desktop_window_target, entry )
+     {
+         hr = desktop_window_target_render( target );
+@@ -15227,12 +15259,14 @@
+     ICompositorController_AddRef( &controller->ICompositorController_iface );
+     LIST_FOR_EACH_ENTRY( entry, &controller->commit_handlers,
+             struct compositor_commit_handler, entry ) ++count;
+-    if (!count || !(handlers = malloc( count * sizeof(*handlers) )))
++    /* Windows asks once for all the changes made until the next commit. */
++    if (!count || controller->commit_requested || !(handlers = malloc( count * sizeof(*handlers) )))
+     {
+         LeaveCriticalSection( &controller_cs );
+         ICompositorController_Release( &controller->ICompositorController_iface );
+         return;
+     }
++    controller->commit_requested = TRUE;
+     LIST_FOR_EACH_ENTRY( entry, &controller->commit_handlers,
+             struct compositor_commit_handler, entry )
+     {

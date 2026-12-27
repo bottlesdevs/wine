@@ -162,6 +162,7 @@ int main(void)
     check(handler.calls == 0);
     paint(drawing[0], NULL);
     check(handler.calls == 1 && handler.ref == 2);
+    check(ICompositorController_Commit(controller) == S_OK);
     paint(drawing[1], &rect);
     check(handler.calls == 2 && handler.ref == 2);
     check(ICompositorController_remove_CommitNeeded(controller, token) == S_OK && handler.ref == 1);
