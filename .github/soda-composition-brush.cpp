@@ -93,6 +93,13 @@ static bool capture(HWND window, DWORD *pixels)
     return result;
 }
 
+static bool painted(const DWORD *pixels)
+{
+    for (int i = 0; i < window_width * window_height; ++i)
+        if ((pixels[i] & 0xffffff) != 0xffffff) return true;
+    return false;
+}
+
 static HRESULT animate(ICompositor *compositor, ICompositionSurfaceBrush *brush, const WCHAR *property, FLOAT value)
 {
     ComPtr<IScalarKeyFrameAnimation> scalar;
@@ -323,6 +330,12 @@ static bool render(ICompositor *compositor, Core::ICompositorController *control
         }
         pump(150);
         if (!capture(window, pixels)) goto done;
+        /* The first picture of a new window can take longer. */
+        for (int attempt = 0; &scene == scenes && !painted(pixels) && attempt < 50; ++attempt)
+        {
+            pump(100);
+            if (!capture(window, pixels)) goto done;
+        }
         show_area(scene.name, pixels);
     }
     success = true;
