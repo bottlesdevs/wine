@@ -28,7 +28,7 @@ static int now()
 struct owner : implements<owner, IInteractionTrackerOwner>
 {
     char name;
-    owner( char name ) : name( name ) {}
+    owner( char label ) : name( label ) {}
     void CustomAnimationStateEntered( InteractionTracker const &, InteractionTrackerCustomAnimationStateEnteredArgs const &args )
     { printf( "  %4d %c custom id=%d\n", now(), name, args.RequestId() ); }
     void IdleStateEntered( InteractionTracker const &tracker, InteractionTrackerIdleStateEnteredArgs const &args )
