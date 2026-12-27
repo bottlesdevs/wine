@@ -105,32 +105,31 @@ int main()
     };
     auto position = [&]( CompositionAnimation const &animation ) { return tracker.TryUpdatePositionWithAnimation( animation ); };
 
-    run( tracker, "linear", [&] { return position( make_animation( 210.0f, linear, 250 ) ); } );
-    run( tracker, "default easing", [&] { return position( make_animation( 210.0f, nullptr, 250 ) ); } );
-    run( tracker, "bezier", [&] { return position( make_animation( 210.0f, bezier, 250 ) ); } );
-    run( tracker, "beyond maximum", [&] { return position( make_animation( 900.0f, linear, 250 ) ); } );
-    run( tracker, "same place", [&] { return position( make_animation( 10.0f, linear, 100 ) ); } );
-    run( tracker, "retarget", [&] { return position( make_animation( 210.0f, linear, 250 ) ); }, 120,
-            [&] { return position( make_animation( 410.0f, linear, 250 ) ); } );
-    run( tracker, "position during", [&] { return position( make_animation( 210.0f, linear, 250 ) ); }, 120,
-            [&] { return tracker.TryUpdatePosition( {50.0f, 0.0f, 0.0f} ); } );
-    run( tracker, "velocity during", [&] { return position( make_animation( 210.0f, linear, 250 ) ); }, 120,
-            [&] { return tracker.TryUpdatePositionWithAdditionalVelocity( {100.0f, 0.0f, 0.0f} ); } );
-    run( tracker, "delay", [&] { auto a = make_animation( 210.0f, linear, 100 ); a.DelayTime( std::chrono::milliseconds( 150 ) ); return position( a ); } );
-    run( tracker, "iterations", [&] { auto a = make_animation( 210.0f, linear, 100 ); a.IterationCount( 2 ); return position( a ); } );
-    run( tracker, "two frames", [&] { auto a = make_animation( 210.0f, linear, 200 ); a.InsertKeyFrame( 0.5f, {60.0f, 60.0f, 0.0f}, linear ); return position( a ); } );
-    run( tracker, "short of the end", [&] { auto a = compositor.CreateVector3KeyFrameAnimation(); a.InsertKeyFrame( 0.5f, {60.0f, 60.0f, 0.0f}, linear );
-            a.Duration( std::chrono::milliseconds( 200 ) ); return position( a ); } );
-    run( tracker, "expression frame", [&] { auto a = compositor.CreateVector3KeyFrameAnimation(); a.InsertExpressionKeyFrame( 1.0f, L"this.StartingValue + Vector3(100, 0, 0)", linear );
+    printf( "case defaults\n  0 duration=%lld count=%d behavior=%d\n", (long long)compositor.CreateVector3KeyFrameAnimation().Duration().count(),
+            compositor.CreateVector3KeyFrameAnimation().IterationCount(), (int)compositor.CreateVector3KeyFrameAnimation().IterationBehavior() );
+    auto steps = [&]( int count, int first, int last, bool single_first, bool single_last )
+    {
+        auto easing = compositor.CreateStepEasingFunction( count );
+        printf( "  0 initial=%d final=%d count=%d\n", easing.InitialStep(), easing.FinalStep(), easing.StepCount() );
+        if (first >= 0) easing.InitialStep( first );
+        if (last >= 0) easing.FinalStep( last );
+        easing.IsInitialStepSingleFrame( single_first );
+        easing.IsFinalStepSingleFrame( single_last );
+        return position( make_animation( 210.0f, easing, 600 ) );
+    };
+    run( tracker, "step 1", [&] { return steps( 1, -1, -1, false, false ); } );
+    run( tracker, "step 4", [&] { return steps( 4, -1, -1, false, false ); } );
+    run( tracker, "step 4 single first", [&] { return steps( 4, -1, -1, true, false ); } );
+    run( tracker, "step 4 single last", [&] { return steps( 4, -1, -1, false, true ); } );
+    run( tracker, "step 4 single both", [&] { return steps( 4, -1, -1, true, true ); } );
+    run( tracker, "step 4 from 1 to 3", [&] { return steps( 4, 1, 3, false, false ); } );
+    run( tracker, "same place", [&] { auto a = compositor.CreateVector3KeyFrameAnimation(); a.InsertKeyFrame( 1.0f, {10.0f, 0.0f, 0.0f}, linear );
             a.Duration( std::chrono::milliseconds( 100 ) ); return position( a ); } );
-    run( tracker, "expression", [&] { return position( compositor.CreateExpressionAnimation( L"Vector3(77, 0, 0)" ) ); } );
-    run( tracker, "scalar animation", [&] { auto a = compositor.CreateScalarKeyFrameAnimation(); a.InsertKeyFrame( 1.0f, 90.0f ); return position( a ); } );
-    run( tracker, "null", [&] { return position( nullptr ); } );
-    run( tracker, "no frames", [&] { return position( compositor.CreateVector3KeyFrameAnimation() ); } );
-    run( tracker, "scale", [&] { auto a = compositor.CreateScalarKeyFrameAnimation(); a.InsertKeyFrame( 1.0f, 2.0f, linear );
-            a.Duration( std::chrono::milliseconds( 150 ) ); return tracker.TryUpdateScaleWithAnimation( a, {50.0f, 0.0f, 0.0f} ); } );
-    run( tracker, "both", [&] { return position( make_animation( 210.0f, linear, 250 ) ); }, 60,
-            [&] { auto a = compositor.CreateScalarKeyFrameAnimation(); a.InsertKeyFrame( 1.0f, 2.0f, linear );
-            a.Duration( std::chrono::milliseconds( 150 ) ); return tracker.TryUpdateScaleWithAnimation( a, {50.0f, 0.0f, 0.0f} ); } );
+    run( tracker, "zero key", [&] { auto a = make_animation( 210.0f, linear, 200 ); a.InsertKeyFrame( 0.0f, {100.0f, 0.0f, 0.0f}, linear ); return position( a ); } );
+    run( tracker, "replaced key", [&] { auto a = make_animation( 210.0f, linear, 200 ); a.InsertKeyFrame( 1.0f, {50.0f, 0.0f, 0.0f}, linear ); return position( a ); } );
+    run( tracker, "changed later", [&] { auto a = make_animation( 210.0f, linear, 200 ); int id = position( a ); a.InsertKeyFrame( 1.0f, {50.0f, 0.0f, 0.0f}, linear ); return id; } );
+    run( tracker, "reverse", [&] { auto a = make_animation( 210.0f, linear, 200 ); a.Direction( AnimationDirection::Reverse ); return position( a ); } );
+    run( tracker, "scale beyond", [&] { auto a = compositor.CreateScalarKeyFrameAnimation(); a.InsertKeyFrame( 1.0f, 6.0f, linear );
+            a.Duration( std::chrono::milliseconds( 150 ) ); return tracker.TryUpdateScaleWithAnimation( a, {0.0f, 0.0f, 0.0f} ); } );
     return 0;
 }
