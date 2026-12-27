@@ -1,96 +1,85 @@
 #include <windows.h>
+#include <objbase.h>
 #include <stdio.h>
-#include <dispatcherqueue.h>
-#include <winrt/Windows.Foundation.h>
-#include <winrt/Windows.Foundation.Collections.h>
-#include <winrt/Windows.Foundation.Numerics.h>
-#include <winrt/Windows.System.h>
-#include <winrt/Windows.UI.h>
-#include <winrt/Windows.UI.Composition.h>
-#include <winrt/Windows.UI.Composition.Core.h>
-#pragma comment(lib, "windowsapp")
+#include <string.h>
 
-using namespace winrt;
-using namespace winrt::Windows::UI::Composition;
-
-static int raised, nested;
-static DWORD raised_thread;
-
-static void pump( DWORD time )
+struct counting_bytes : ILockBytes
 {
-    DWORD end = GetTickCount() + time;
-    MSG msg;
-    while (GetTickCount() < end)
+    ILockBytes *inner;
+    LONG ref = 1;
+    int flushes = 0, reads = 0, writes = 0, sizes = 0;
+    explicit counting_bytes( ILockBytes *bytes ) : inner( bytes ) {}
+    virtual ~counting_bytes() = default;
+    HRESULT STDMETHODCALLTYPE QueryInterface( REFIID iid, void **out ) override
     {
-        while (PeekMessageW( &msg, nullptr, 0, 0, PM_REMOVE )) DispatchMessageW( &msg );
-        Sleep( 5 );
+        if (iid == IID_IUnknown || iid == IID_ILockBytes) { *out = this; AddRef(); return S_OK; }
+        *out = nullptr;
+        return E_NOINTERFACE;
     }
-}
+    ULONG STDMETHODCALLTYPE AddRef() override { return ++ref; }
+    ULONG STDMETHODCALLTYPE Release() override { return --ref; }
+    HRESULT STDMETHODCALLTYPE ReadAt( ULARGE_INTEGER o, void *p, ULONG n, ULONG *d ) override { ++reads; return inner->ReadAt( o, p, n, d ); }
+    HRESULT STDMETHODCALLTYPE WriteAt( ULARGE_INTEGER o, const void *p, ULONG n, ULONG *d ) override { ++writes; return inner->WriteAt( o, p, n, d ); }
+    HRESULT STDMETHODCALLTYPE Flush() override { ++flushes; return inner->Flush(); }
+    HRESULT STDMETHODCALLTYPE SetSize( ULARGE_INTEGER s ) override { ++sizes; return inner->SetSize( s ); }
+    HRESULT STDMETHODCALLTYPE LockRegion( ULARGE_INTEGER o, ULARGE_INTEGER c, DWORD t ) override { return inner->LockRegion( o, c, t ); }
+    HRESULT STDMETHODCALLTYPE UnlockRegion( ULARGE_INTEGER o, ULARGE_INTEGER c, DWORD t ) override { return inner->UnlockRegion( o, c, t ); }
+    HRESULT STDMETHODCALLTYPE Stat( STATSTG *s, DWORD f ) override { return inner->Stat( s, f ); }
+};
 
-template<typename F> static void check( Core::CompositorController const &controller, const char *name, F change )
+static void run( const char *name, ILockBytes *bytes, DWORD mode, const char *mode_name, bool commit )
 {
-    controller.Commit();
-    pump( 60 );
-    raised = 0;
-    change();
-    int direct = raised;
-    change();
-    int twice = raised;
-    pump( 150 );
-    printf( "%s first=%d second=%d later=%d same_thread=%d\n", name, direct, twice - direct, raised - twice,
-            !raised || raised_thread == GetCurrentThreadId() );
+    counting_bytes counter( bytes );
+    IStorage *storage = nullptr;
+    HRESULT hr = StgOpenStorageOnILockBytes( &counter, nullptr, mode, nullptr, 0, &storage );
+    int opened = counter.flushes, committed = 0;
+    if (storage)
+    {
+        if (commit) storage->Commit( STGC_DEFAULT );
+        committed = counter.flushes - opened;
+        storage->Release();
+    }
+    printf( "%s %s commit=%d hr=%08lx flush open=%d commit=%d release=%d reads=%d writes=%d sizes=%d ref=%ld\n",
+            name, mode_name, commit, hr, opened, committed, counter.flushes - opened - committed,
+            counter.reads, counter.writes, counter.sizes, counter.ref );
     fflush( stdout );
 }
 
 int main()
 {
-    init_apartment( apartment_type::single_threaded );
-    com_ptr<ABI::Windows::System::IDispatcherQueueController> queue;
-    DispatcherQueueOptions options = {sizeof(options), DQTYPE_THREAD_CURRENT, DQTAT_COM_NONE};
-    check_hresult( CreateDispatcherQueueController( options, queue.put() ) );
-    Core::CompositorController controller;
-    Compositor compositor = controller.Compositor();
-    controller.CommitNeeded( [&]( auto &&, auto && ) { ++raised; raised_thread = GetCurrentThreadId(); } );
-    auto root = compositor.CreateContainerVisual();
-    auto visual = compositor.CreateSpriteVisual();
-    auto child = compositor.CreateSpriteVisual();
-    auto clip = compositor.CreateInsetClip();
-    float value = 0.0f;
+    ILockBytes *zip, *compound;
+    IStorage *storage;
+    IStream *stream;
+    char data[2048];
+    ULONG done;
+    ULARGE_INTEGER zero = {};
 
-    check( controller, "nothing", [&] {} );
-    check( controller, "create visual", [&] { compositor.CreateSpriteVisual(); } );
-    check( controller, "opacity", [&] { visual.Opacity( value += 0.01f ); } );
-    check( controller, "same opacity", [&] { visual.Opacity( value ); } );
-    check( controller, "offset", [&] { visual.Offset( {value += 1.0f, 0.0f, 0.0f} ); } );
-    check( controller, "brush", [&] { visual.Brush( compositor.CreateColorBrush( {255, 1, 2, 3} ) ); } );
-    check( controller, "insert child", [&] { root.Children().RemoveAll(); root.Children().InsertAtTop( child ); } );
-    root.Children().InsertAtTop( visual );
-    check( controller, "clip", [&] { clip.LeftInset( value += 1.0f ); } );
-    visual.Clip( clip );
-    check( controller, "create animation", [&] { compositor.CreateScalarKeyFrameAnimation(); } );
-    auto scalar = compositor.CreateScalarKeyFrameAnimation();
-    scalar.InsertKeyFrame( 1.0f, 0.5f );
-    scalar.Duration( std::chrono::milliseconds( 20 ) );
-    check( controller, "start scalar", [&] { visual.StartAnimation( L"Opacity", scalar ); } );
-    check( controller, "stop scalar", [&] { visual.StopAnimation( L"Opacity" ); } );
-    auto boolean = compositor.CreateBooleanKeyFrameAnimation();
-    boolean.InsertKeyFrame( 0.9f, false );
-    boolean.Duration( std::chrono::milliseconds( 20 ) );
-    check( controller, "start boolean", [&] { visual.StartAnimation( L"IsVisible", boolean ); } );
-    auto expression = compositor.CreateExpressionAnimation( L"0.25" );
-    check( controller, "start expression", [&] { visual.StartAnimation( L"Opacity", expression ); } );
-    check( controller, "start clip", [&] { clip.StartAnimation( L"LeftInset", scalar ); } );
-    check( controller, "batch", [&] { auto batch = compositor.CreateScopedBatch( CompositionBatchTypes::Animation );
-           visual.StartAnimation( L"Opacity", scalar ); batch.End(); } );
+    CoInitialize( nullptr );
+    memset( data, 0x55, sizeof(data) );
+    memcpy( data, "PK\3\4", 4 );
+    CreateILockBytesOnHGlobal( nullptr, TRUE, &zip );
+    zip->WriteAt( zero, data, sizeof(data), &done );
+    CreateILockBytesOnHGlobal( nullptr, TRUE, &compound );
+    StgCreateDocfileOnILockBytes( compound, STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE, 0, &storage );
+    storage->CreateStream( L"text", STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE, 0, 0, &stream );
+    stream->Write( data, sizeof(data), &done );
+    stream->Release();
+    storage->Commit( STGC_DEFAULT );
+    storage->Release();
 
-    auto one_frame = compositor.CreateBooleanKeyFrameAnimation();
-    one_frame.InsertKeyFrame( 0.5f, false );
-    one_frame.Duration( std::chrono::milliseconds( 1 ) );
-    visual.StopAnimation( L"IsVisible" );
-    visual.IsVisible( true );
-    visual.StartAnimation( L"IsVisible", one_frame );
-    controller.Commit();
-    pump( 300 );
-    printf( "visible after an ended animation %d\n", visual.IsVisible() );
+    static const struct { DWORD mode; const char *name; } modes[] =
+    {
+        {STGM_READ | STGM_SHARE_EXCLUSIVE, "read-exclusive"},
+        {STGM_READ | STGM_SHARE_DENY_WRITE, "read-denywrite"},
+        {STGM_READ | STGM_SHARE_DENY_WRITE | STGM_TRANSACTED, "read-transacted"},
+        {STGM_READWRITE | STGM_SHARE_EXCLUSIVE, "write-exclusive"},
+        {STGM_READWRITE | STGM_SHARE_EXCLUSIVE | STGM_TRANSACTED, "write-transacted"},
+    };
+    for (auto const &mode : modes)
+    {
+        run( "zip", zip, mode.mode, mode.name, false );
+        run( "compound", compound, mode.mode, mode.name, false );
+        run( "compound", compound, mode.mode, mode.name, true );
+    }
     return 0;
 }
