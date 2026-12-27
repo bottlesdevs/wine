@@ -105,7 +105,7 @@ int main()
     };
     auto position = [&]( CompositionAnimation const &animation ) { return tracker.TryUpdatePositionWithAnimation( animation ); };
 
-    (void)linear; (void)bezier; (void)position;
+    (void)run; (void)linear; (void)bezier; (void)position;
     auto first = compositor.CreateContainerVisual();
     auto second = compositor.CreateContainerVisual();
     auto child = compositor.CreateSpriteVisual();
