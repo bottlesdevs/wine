@@ -902,9 +902,10 @@ jobs:
           test -f dlls/sppc/x86_64-windows/sppc.dll
           test -f dlls/windows.web/x86_64-windows/windows.web.dll
           test -f dlls/dwrite/x86_64-windows/dwrite.dll
-          make -k -j2 dlls/winex11.drv/winex11.so dlls/win32u/win32u.so > winex11.log 2>&1
+          make -k -j2 dlls/winex11.drv/winex11.so dlls/win32u/win32u.so dlls/dwrite/dwrite.so > winex11.log 2>&1
           test -f dlls/winex11.drv/winex11.so
           test -f dlls/win32u/win32u.so
+          test -f dlls/dwrite/dwrite.so
           ccache --show-stats > ccache.log
 
       - name: record Composition compiler cache
@@ -933,6 +934,7 @@ jobs:
             ${{ env.COMPOSITION_COMPILE_DIR }}/build/dlls/sppc/x86_64-windows/sppc.dll
             ${{ env.COMPOSITION_COMPILE_DIR }}/build/dlls/windows.web/x86_64-windows/windows.web.dll
             ${{ env.COMPOSITION_COMPILE_DIR }}/build/dlls/dwrite/x86_64-windows/dwrite.dll
+            ${{ env.COMPOSITION_COMPILE_DIR }}/build/dlls/dwrite/dwrite.so
           retention-days: 7
           if-no-files-found: error
 
