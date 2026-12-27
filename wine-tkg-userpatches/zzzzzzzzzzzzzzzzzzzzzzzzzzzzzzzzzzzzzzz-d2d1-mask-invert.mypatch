@@ -1,0 +1,63 @@
+--- a/dlls/d2d1/device.c
++++ b/dlls/d2d1/device.c
+@@ -4171,7 +4171,7 @@
+     return d2d_device_context_draw_arithmetic(context, effect, offset, image_rect, interpolation_mode, parent);
+ }
+ 
+-static void STDMETHODCALLTYPE d2d_device_context_DrawImage(ID2D1DeviceContext6 *iface, ID2D1Image *image,
++static void d2d_device_context_draw_image(ID2D1DeviceContext6 *iface, ID2D1Image *image,
+         const D2D1_POINT_2F *target_offset, const D2D1_RECT_F *image_rect, D2D1_INTERPOLATION_MODE interpolation_mode,
+         D2D1_COMPOSITE_MODE composite_mode)
+ {
+@@ -4200,7 +4200,7 @@
+         return;
+     }
+ 
+-    if (composite_mode != D2D1_COMPOSITE_MODE_SOURCE_OVER)
++    if (composite_mode != D2D1_COMPOSITE_MODE_SOURCE_OVER && composite_mode != D2D1_COMPOSITE_MODE_MASK_INVERT)
+         FIXME("Unhandled composite mode %#x.\n", composite_mode);
+ 
+     if (SUCCEEDED(ID2D1Image_QueryInterface(image, &IID_ID2D1Bitmap, (void **)&bitmap)))
+@@ -4276,6 +4276,42 @@
+     FIXME("Unhandled image %p.\n", image);
+ }
+ 
++static void STDMETHODCALLTYPE d2d_device_context_DrawImage(ID2D1DeviceContext6 *iface, ID2D1Image *image,
++        const D2D1_POINT_2F *target_offset, const D2D1_RECT_F *image_rect, D2D1_INTERPOLATION_MODE interpolation_mode,
++        D2D1_COMPOSITE_MODE composite_mode)
++{
++    struct d2d_device_context *context = impl_from_ID2D1DeviceContext(iface);
++    ID3D11BlendState *previous = context->bs, *invert;
++    D3D11_BLEND_DESC desc = {0};
++    HRESULT hr;
++
++    if (composite_mode != D2D1_COMPOSITE_MODE_MASK_INVERT || context->target.type != D2D_TARGET_BITMAP
++            || FAILED(context->error.code))
++    {
++        d2d_device_context_draw_image(iface, image, target_offset, image_rect, interpolation_mode, composite_mode);
++        return;
++    }
++
++    /* The image selects how much of the target colour is inverted, the target alpha stays. */
++    desc.RenderTarget[0].BlendEnable = TRUE;
++    desc.RenderTarget[0].SrcBlend = D3D11_BLEND_INV_DEST_COLOR;
++    desc.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_COLOR;
++    desc.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
++    desc.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ZERO;
++    desc.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ONE;
++    desc.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
++    desc.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
++    if (FAILED(hr = ID3D11Device1_CreateBlendState(context->d3d_device, &desc, &invert)))
++    {
++        d2d_device_context_set_error(context, hr);
++        return;
++    }
++    context->bs = invert;
++    d2d_device_context_draw_image(iface, image, target_offset, image_rect, interpolation_mode, composite_mode);
++    context->bs = previous;
++    ID3D11BlendState_Release(invert);
++}
++
+ static void STDMETHODCALLTYPE d2d_device_context_DrawGdiMetafile(ID2D1DeviceContext6 *iface,
+         ID2D1GdiMetafile *metafile, const D2D1_POINT_2F *target_offset)
+ {

@@ -1,0 +1,108 @@
+--- a/dlls/windows.ui/composition.c
++++ b/dlls/windows.ui/composition.c
+@@ -13099,8 +13099,8 @@
+ }
+ 
+ /* Render the alpha that casts the shadow, a missing brush casts it with the whole rectangle. */
+-static HRESULT render_shadow_source( ID2D1DeviceContext *context, ICompositionBrush *brush,
+-        const D2D1_RECT_F *bounds, ID2D1Bitmap **bitmap )
++static HRESULT render_brush_bitmap( ID2D1DeviceContext *context, ICompositionBrush *brush,
++        const D2D1_RECT_F *bounds, FLOAT opacity, ID2D1Bitmap **bitmap )
+ {
+     D2D1_PIXEL_FORMAT format = {DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED};
+     D2D1_COLOR_F clear = {0.0f, 0.0f, 0.0f, brush ? 0.0f : 1.0f};
+@@ -13115,7 +13115,7 @@
+     {
+         ID2D1DeviceContext_BeginDraw( output );
+         ID2D1DeviceContext_Clear( output, &clear );
+-        if (brush) hr = draw_composition_brush( output, brush, bounds, 1.0f, 0 );
++        if (brush) hr = draw_composition_brush( output, brush, bounds, opacity, 0 );
+         end = ID2D1DeviceContext_EndDraw( output, NULL, NULL );
+         if (SUCCEEDED(hr)) hr = end;
+         ID2D1DeviceContext_Release( output );
+@@ -13156,7 +13156,7 @@
+         ID2D1SolidColorBrush_Release( solid );
+         goto done;
+     }
+-    if (FAILED(hr = render_shadow_source( context, source, bounds, &bitmap ))) goto done;
++    if (FAILED(hr = render_brush_bitmap( context, source, bounds, 1.0f, &bitmap ))) goto done;
+     if (FAILED(hr = ID2D1DeviceContext_CreateEffect( context, &CLSID_D2D1Shadow, &effect ))) goto done;
+     if (FAILED(hr = ID2D1Effect_SetValue( effect, D2D1_SHADOW_PROP_BLUR_STANDARD_DEVIATION,
+             D2D1_PROPERTY_TYPE_FLOAT, (const BYTE *)&deviation, sizeof(deviation) ))) goto done;
+@@ -13174,6 +13174,20 @@
+     return hr;
+ }
+ 
++static HRESULT draw_inverting_brush( ID2D1DeviceContext *context, ICompositionBrush *brush,
++        const D2D1_RECT_F *bounds, FLOAT opacity )
++{
++    D2D1_POINT_2F offset = {bounds->left, bounds->top};
++    ID2D1Bitmap *bitmap;
++    HRESULT hr;
++
++    if (FAILED(hr = render_brush_bitmap( context, brush, bounds, opacity, &bitmap ))) return hr;
++    ID2D1DeviceContext_DrawImage( context, (ID2D1Image *)bitmap, &offset, NULL,
++            D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_MASK_INVERT );
++    ID2D1Bitmap_Release( bitmap );
++    return S_OK;
++}
++
+ static HRESULT draw_shape_brush( ID2D1DeviceContext *context, ID2D1Geometry *geometry,
+         ICompositionBrush *brush, FLOAT opacity )
+ {
+@@ -13410,7 +13424,8 @@
+ }
+ 
+ static HRESULT draw_composition_visual( ID2D1DeviceContext *context, IVisual *visual,
+-        FLOAT x, FLOAT y, FLOAT parent_width, FLOAT parent_height, FLOAT opacity, UINT depth )
++        FLOAT x, FLOAT y, FLOAT parent_width, FLOAT parent_height, FLOAT opacity,
++        enum CompositionCompositeMode mode, UINT depth )
+ {
+     struct sprite_visual *impl;
+     struct visual_collection *children;
+@@ -13426,6 +13441,7 @@
+     if (depth > 64) return E_INVALIDARG;
+     impl = sprite_visual_from_IVisual( visual );
+     if (!impl->visible) return S_OK;
++    if (impl->composite_mode != CompositionCompositeMode_Inherit) mode = impl->composite_mode;
+     if (impl->scale_expression)
+         expression_animation_get_vector( impl->scale_expression, &impl->scale );
+     if (impl->offset_expression)
+@@ -13470,7 +13486,7 @@
+         IVisual *source = visual_get_source(impl);
+         if (source)
+         {
+-            hr = draw_composition_visual(context, source, 0.0f, 0.0f, width, height, opacity, depth + 1);
++            hr = draw_composition_visual(context, source, 0.0f, 0.0f, width, height, opacity, mode, depth + 1);
+             IVisual_Release(source);
+         }
+     }
+@@ -13486,7 +13502,9 @@
+         }
+     }
+     if (SUCCEEDED(hr) && impl->brush && bounds.right > bounds.left && bounds.bottom > bounds.top)
+-        hr = draw_composition_brush( context, impl->brush, &bounds, opacity, 0 );
++        hr = mode == CompositionCompositeMode_DestinationInvert
++                ? draw_inverting_brush( context, impl->brush, &bounds, opacity )
++                : draw_composition_brush( context, impl->brush, &bounds, opacity, 0 );
+     if (SUCCEEDED(hr) && impl->shapes)
+     {
+         ICompositionShape **shapes;
+@@ -13512,7 +13530,7 @@
+     }
+     for (i = 0; SUCCEEDED(hr) && i < children->count; ++i)
+         hr = draw_composition_visual( context, children->items[i], 0.0f, 0.0f, width, height,
+-                opacity, depth + 1 );
++                opacity, mode, depth + 1 );
+     if (clip_kind == CLIP_KIND_LAYER) ID2D1DeviceContext_PopLayer( context );
+     else if (clip_kind == CLIP_KIND_RECT) ID2D1DeviceContext_PopAxisAlignedClip( context );
+     ID2D1DeviceContext_SetTransform( context, &parent );
+@@ -13745,7 +13763,7 @@
+     ID2D1DeviceContext_BeginDraw( target->render_context );
+     ID2D1DeviceContext_Clear( target->render_context, &transparent );
+     draw = draw_composition_visual( target->render_context, target->root, 0.0f, 0.0f,
+-            width, height, 1.0f, 0 );
++            width, height, 1.0f, CompositionCompositeMode_SourceOver, 0 );
+     stage = "end draw";
+     hr = ID2D1DeviceContext_EndDraw( target->render_context, NULL, NULL );
+     if (SUCCEEDED(hr)) hr = draw;
