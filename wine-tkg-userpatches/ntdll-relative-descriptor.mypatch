@@ -1,0 +1,20 @@
+ntdll: Fix the return value of RtlValidRelativeSecurityDescriptor.
+
+RtlValidSecurityDescriptor returns a BOOLEAN since May 2023, but it was still compared with STATUS_SUCCESS here.
+Valid descriptors were refused and broken ones accepted. Microsoft's offreg.dll then refuses every registry
+file, and Office's installer uses it to set up the private registry of Office.
+
+diff --git a/dlls/ntdll/sec.c b/dlls/ntdll/sec.c
+index f254363..24f9eff 100644
+--- a/dlls/ntdll/sec.c
++++ b/dlls/ntdll/sec.c
+@@ -551,7 +551,7 @@ BOOLEAN WINAPI RtlValidRelativeSecurityDescriptor(PSECURITY_DESCRIPTOR descripto
+     ULONG length, SECURITY_INFORMATION info)
+ {
+     FIXME("%p,%lu,%ld: semi-stub\n", descriptor, length, info);
+-    return RtlValidSecurityDescriptor(descriptor) == STATUS_SUCCESS;
++    return RtlValidSecurityDescriptor(descriptor);
+ }
+ 
+ /**************************************************************************
+
