@@ -1,0 +1,24 @@
+--- a/dlls/winex11.drv/xrandr.c
++++ b/dlls/winex11.drv/xrandr.c
+@@ -1343,14 +1343,13 @@
+     if (!pXRRQueryExtension( display, &event_base, &error_base ))
+         return;
+ 
+-    pXRRSelectInput( display, root_window,
+-                     RRCrtcChangeNotifyMask | RROutputChangeNotifyMask | RRProviderChangeNotifyMask );
+-    X11DRV_register_event_handler( event_base + RRNotify_CrtcChange, xrandr14_device_change_handler,
+-                                   "XRandR CrtcChange" );
+-    X11DRV_register_event_handler( event_base + RRNotify_OutputChange, xrandr14_device_change_handler,
+-                                   "XRandR OutputChange" );
+-    X11DRV_register_event_handler( event_base + RRNotify_ProviderChange, xrandr14_device_change_handler,
+-                                   "XRandR ProviderChange" );
++    /* A nested Xwayland resized by its compositor may only send RRScreenChangeNotify. All the
++     * RRNotify events share one type. */
++    pXRRSelectInput( display, root_window, RRScreenChangeNotifyMask | RRCrtcChangeNotifyMask |
++                     RROutputChangeNotifyMask | RRProviderChangeNotifyMask );
++    X11DRV_register_event_handler( event_base + RRScreenChangeNotify, xrandr14_device_change_handler,
++                                   "XRandR ScreenChange" );
++    X11DRV_register_event_handler( event_base + RRNotify, xrandr14_device_change_handler, "XRandR Notify" );
+ }
+ 
+ /* XRandR 1.4 display settings handler */
