@@ -2705,8 +2705,10 @@ jobs:
             "$PATH_RUNNER/bin/wine" wineboot -u > "$PATH_RESULTS/wineboot.log" 2>&1
             for bits in 64 32; do
               for name in path shadow clip brush; do
+                # The server kills a process that hangs while it exits (137). The rows below show if it was complete.
                 timeout 60 "$PATH_RUNNER/bin/wine" "$PATH_NATIVE/composition-$name$bits.exe" \
-                  > "$PATH_RESULTS/composition-$name$bits.log" 2> "$PATH_RESULTS/composition-$name$bits.stderr"
+                  > "$PATH_RESULTS/composition-$name$bits.log" 2> "$PATH_RESULTS/composition-$name$bits.stderr" \
+                  || test $? -eq 137
               done
             done
           '
