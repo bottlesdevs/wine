@@ -105,31 +105,47 @@ int main()
     };
     auto position = [&]( CompositionAnimation const &animation ) { return tracker.TryUpdatePositionWithAnimation( animation ); };
 
-    printf( "case defaults\n  0 duration=%lld count=%d behavior=%d\n", (long long)compositor.CreateVector3KeyFrameAnimation().Duration().count(),
-            compositor.CreateVector3KeyFrameAnimation().IterationCount(), (int)compositor.CreateVector3KeyFrameAnimation().IterationBehavior() );
-    auto steps = [&]( int count, int first, int last, bool single_first, bool single_last )
+    (void)linear; (void)bezier; (void)position;
+    auto first = compositor.CreateContainerVisual();
+    auto second = compositor.CreateContainerVisual();
+    auto child = compositor.CreateSpriteVisual();
+    auto other = compositor.CreateSpriteVisual();
+    auto show = [&]( const char *name )
     {
-        auto easing = compositor.CreateStepEasingFunction( count );
-        printf( "  0 initial=%d final=%d count=%d\n", easing.InitialStep(), easing.FinalStep(), easing.StepCount() );
-        if (first >= 0) easing.InitialStep( first );
-        if (last >= 0) easing.FinalStep( last );
-        easing.IsInitialStepSingleFrame( single_first );
-        easing.IsFinalStepSingleFrame( single_last );
-        return position( make_animation( 210.0f, easing, 600 ) );
+        auto parent = child.Parent();
+        printf( "case %s\n  0 parent=%s first=%d second=%d\n", name, !parent ? "none" : parent == first ? "first" :
+                parent == second ? "second" : "other", first.Children().Count(), second.Children().Count() );
+        fflush( stdout );
     };
-    run( tracker, "step 1", [&] { return steps( 1, -1, -1, false, false ); } );
-    run( tracker, "step 4", [&] { return steps( 4, -1, -1, false, false ); } );
-    run( tracker, "step 4 single first", [&] { return steps( 4, -1, -1, true, false ); } );
-    run( tracker, "step 4 single last", [&] { return steps( 4, -1, -1, false, true ); } );
-    run( tracker, "step 4 single both", [&] { return steps( 4, -1, -1, true, true ); } );
-    run( tracker, "step 4 from 1 to 3", [&] { return steps( 4, 1, 3, false, false ); } );
-    run( tracker, "same place", [&] { auto a = compositor.CreateVector3KeyFrameAnimation(); a.InsertKeyFrame( 1.0f, {10.0f, 0.0f, 0.0f}, linear );
-            a.Duration( std::chrono::milliseconds( 100 ) ); return position( a ); } );
-    run( tracker, "zero key", [&] { auto a = make_animation( 210.0f, linear, 200 ); a.InsertKeyFrame( 0.0f, {100.0f, 0.0f, 0.0f}, linear ); return position( a ); } );
-    run( tracker, "replaced key", [&] { auto a = make_animation( 210.0f, linear, 200 ); a.InsertKeyFrame( 1.0f, {50.0f, 0.0f, 0.0f}, linear ); return position( a ); } );
-    run( tracker, "changed later", [&] { auto a = make_animation( 210.0f, linear, 200 ); int id = position( a ); a.InsertKeyFrame( 1.0f, {50.0f, 0.0f, 0.0f}, linear ); return id; } );
-    run( tracker, "reverse", [&] { auto a = make_animation( 210.0f, linear, 200 ); a.Direction( AnimationDirection::Reverse ); return position( a ); } );
-    run( tracker, "scale beyond", [&] { auto a = compositor.CreateScalarKeyFrameAnimation(); a.InsertKeyFrame( 1.0f, 6.0f, linear );
-            a.Duration( std::chrono::milliseconds( 150 ) ); return tracker.TryUpdateScaleWithAnimation( a, {0.0f, 0.0f, 0.0f} ); } );
+    auto attempt = [&]( const char *name, std::function<void()> action )
+    {
+        try { action(); } catch (hresult_error const &error) { printf( "  error %08x in %s\n", (unsigned int)error.code(), name ); }
+        show( name );
+    };
+    show( "new" );
+    attempt( "insert", [&] { first.Children().InsertAtTop( child ); } );
+    attempt( "insert again top", [&] { first.Children().InsertAtTop( child ); } );
+    attempt( "insert again bottom", [&] { first.Children().InsertAtBottom( child ); } );
+    attempt( "insert elsewhere", [&] { second.Children().InsertAtTop( child ); } );
+    attempt( "remove from first", [&] { first.Children().Remove( child ); } );
+    attempt( "insert free", [&] { second.Children().InsertAtTop( child ); } );
+    attempt( "insert above itself", [&] { second.Children().InsertAbove( child, child ); } );
+    attempt( "remove from wrong", [&] { first.Children().Remove( child ); } );
+    attempt( "remove all", [&] { second.Children().RemoveAll(); } );
+    attempt( "insert above missing", [&] { second.Children().InsertAbove( child, other ); } );
+    attempt( "insert null", [&] { second.Children().InsertAtTop( nullptr ); } );
+    attempt( "insert into itself", [&] { first.Children().InsertAtTop( first ); } );
+    attempt( "cycle", [&] { second.Children().InsertAtTop( first ); first.Children().InsertAtTop( second ); } );
+    attempt( "parent released", [&] { auto temporary = compositor.CreateContainerVisual(); temporary.Children().InsertAtTop( child ); } );
+    attempt( "insert after release", [&] { first.Children().InsertAtTop( child ); } );
+    {
+        auto temporary = compositor.CreateContainerVisual();
+        auto children = temporary.Children();
+        child = compositor.CreateSpriteVisual();
+        children.InsertAtTop( child );
+        temporary = nullptr;
+        auto parent = child.Parent();
+        printf( "case collection kept\n  0 parent=%d count=%d\n", !!parent, children.Count() );
+    }
     return 0;
 }
