@@ -1,0 +1,39 @@
+ole32: Don't flush a storage that is read-only or could not be opened.
+
+Word asks StgOpenStorageOnILockBytes whether a document has the old format. The stream of a
+document from a server closes itself on a flush, and Word crashes when it uses it again.
+
+diff --git a/dlls/ole32/storage32.c b/dlls/ole32/storage32.c
+index d3f4760..12e8ae6 100644
+--- a/dlls/ole32/storage32.c
++++ b/dlls/ole32/storage32.c
+@@ -5119,6 +5119,10 @@ static HRESULT StorageImpl_Flush(StorageBaseImpl *storage)
+   HRESULT hr;
+   TRACE("(%p)\n", This);
+ 
++  /* Nothing to write back. A custom ILockBytes may not expect a flush either. */
++  if (STGM_ACCESS_MODE( This->base.openFlags ) == STGM_READ)
++    return S_OK;
++
+   hr = BlockChainStream_Flush(This->smallBlockRootChain);
+ 
+   if (SUCCEEDED(hr))
+@@ -5152,7 +5156,8 @@ static void StorageImpl_Destroy(StorageBaseImpl* iface)
+   int i;
+   TRACE("(%p)\n", This);
+ 
+-  StorageImpl_Flush(iface);
++  if (!This->base.reverted)
++    StorageImpl_Flush(iface);
+ 
+   StorageImpl_Invalidate(iface);
+ 
+@@ -5303,6 +5308,8 @@ static HRESULT StorageImpl_Construct(
+ 
+   if (FAILED(hr))
+   {
++    /* The file isn't ours, so don't flush it. */
++    StorageImpl_Invalidate(&This->base);
+     IStorage_Release(&This->base.IStorage_iface);
+     *result = NULL;
+   }
