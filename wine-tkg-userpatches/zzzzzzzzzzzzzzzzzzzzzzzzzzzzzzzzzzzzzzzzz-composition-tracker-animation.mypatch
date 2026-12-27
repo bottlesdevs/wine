@@ -1,0 +1,873 @@
+--- a/dlls/windows.ui/private.h
++++ b/dlls/windows.ui/private.h
+@@ -70,6 +70,11 @@
+ 
+ void composition_object_changed( ICompositor *compositor );
+ 
++struct key_frame_curve;
++HRESULT key_frame_curve_create( IInspectable *animation, BOOL vector, struct key_frame_curve **result );
++BOOL key_frame_curve_evaluate( const struct key_frame_curve *curve, const struct Vector3 *start,
++        double elapsed, struct Vector3 *value );
++
+ struct ID2D1Factory;
+ struct ID2D1Geometry;
+ HRESULT composition_path_geometry_get_geometry( ICompositionGeometry *geometry,
+--- a/dlls/windows.ui/composition.c
++++ b/dlls/windows.ui/composition.c
+@@ -4945,6 +4945,70 @@
+     animation2_put_Target,
+ };
+ 
++enum key_frame_easing_kind
++{
++    KEY_FRAME_LINEAR,
++    KEY_FRAME_BEZIER,
++    KEY_FRAME_STEP,
++};
++
++struct key_frame_easing
++{
++    enum key_frame_easing_kind kind;
++    struct Vector2 point1;
++    struct Vector2 point2;
++    INT32 initial_step;
++    INT32 final_step;
++    INT32 step_count;
++    boolean initial_single_frame;
++    boolean final_single_frame;
++};
++
++struct key_frame
++{
++    FLOAT key;
++    struct Vector3 value;
++    struct key_frame_easing easing;
++};
++
++struct key_frames
++{
++    struct key_frame *items;
++    UINT count;
++};
++
++struct key_frame_curve
++{
++    double delay;
++    double duration;
++    double iterations;
++    UINT count;
++    struct key_frame frames[];
++};
++
++static void key_frame_easing_init( struct key_frame_easing *easing, ICompositionEasingFunction *function );
++
++/* Frames stay sorted by key, a second value for the same key replaces the first. */
++static HRESULT key_frames_insert( struct key_frames *frames, FLOAT key, const struct Vector3 *value,
++        ICompositionEasingFunction *function )
++{
++    struct key_frame *items;
++    UINT i;
++
++    for (i = 0; i < frames->count && frames->items[i].key < key; ++i) ;
++    if (i == frames->count || frames->items[i].key != key)
++    {
++        if (!(items = realloc( frames->items, (frames->count + 1) * sizeof(*items) ))) return E_OUTOFMEMORY;
++        memmove( items + i + 1, items + i, (frames->count - i) * sizeof(*items) );
++        frames->items = items;
++        ++frames->count;
++    }
++    frames->items[i].key = key;
++    frames->items[i].value = *value;
++    key_frame_easing_init( &frames->items[i].easing, function );
++    return S_OK;
++}
++
+ struct scalar_key_frame_animation
+ {
+     IScalarKeyFrameAnimation IScalarKeyFrameAnimation_iface;
+@@ -4962,6 +5026,7 @@
+     INT32 iteration_count;
+     INT32 key_frame_count;
+     INT32 stop_behavior;
++    struct key_frames frames;
+     FLOAT final_key;
+     FLOAT final_value;
+     struct Vector3 final_vector;
+@@ -5135,6 +5200,7 @@
+         animation2_clear_parameters(&impl->animation2,NULL);
+         WindowsDeleteString(impl->animation2.target);
+         ICompositor_Release( impl->compositor );
++        free( impl->frames.items );
+         free( impl );
+     }
+     return ref;
+@@ -5218,31 +5284,17 @@
+     return scalar_key_frame_animation_get_trust_level( level );
+ }
+ 
+-static HRESULT WINAPI scalar_key_frame_animation_InsertKeyFrame( IScalarKeyFrameAnimation *iface,
+-        FLOAT key, FLOAT value )
+-{
+-    struct scalar_key_frame_animation *impl = impl_from_IScalarKeyFrameAnimation( iface );
+-
+-    TRACE( "iface %p, key %f, value %f.\n", iface, key, value );
+-    if (key < 0.0f || key > 1.0f) return E_INVALIDARG;
+-    if (!impl->has_final_value || key >= impl->final_key)
+-    {
+-        impl->final_key = key;
+-        impl->final_value = value;
+-        impl->has_final_value = TRUE;
+-    }
+-    ++impl->key_frame_count;
+-    return S_OK;
+-}
+-
+ static HRESULT WINAPI scalar_key_frame_animation_InsertKeyFrameWithEasingFunction(
+         IScalarKeyFrameAnimation *iface, FLOAT key, FLOAT value,
+         ICompositionEasingFunction *function )
+ {
+     struct scalar_key_frame_animation *impl = impl_from_IScalarKeyFrameAnimation( iface );
++    struct Vector3 vector = {value};
++    HRESULT hr;
+ 
+     TRACE( "iface %p, key %f, value %f, function %p.\n", iface, key, value, function );
+-    if (key < 0.0f || key > 1.0f) return E_INVALIDARG;
++    if (!(key >= 0.0f && key <= 1.0f)) return E_INVALIDARG;
++    if (FAILED(hr = key_frames_insert( &impl->frames, key, &vector, function ))) return hr;
+     if (!impl->has_final_value || key >= impl->final_key)
+     {
+         impl->final_key = key;
+@@ -5253,6 +5305,12 @@
+     return S_OK;
+ }
+ 
++static HRESULT WINAPI scalar_key_frame_animation_InsertKeyFrame( IScalarKeyFrameAnimation *iface,
++        FLOAT key, FLOAT value )
++{
++    return scalar_key_frame_animation_InsertKeyFrameWithEasingFunction( iface, key, value, NULL );
++}
++
+ static const IScalarKeyFrameAnimationVtbl scalar_key_frame_animation_vtbl =
+ {
+     scalar_key_frame_animation_QueryInterface,
+@@ -5300,13 +5358,16 @@
+     return scalar_key_frame_animation_get_trust_level( level );
+ }
+ 
+-static HRESULT WINAPI vector3_key_frame_animation_InsertKeyFrame( IVector3KeyFrameAnimation *iface,
+-        FLOAT key, struct Vector3 value )
++static HRESULT WINAPI vector3_key_frame_animation_InsertKeyFrameWithEasingFunction(
++        IVector3KeyFrameAnimation *iface, FLOAT key, struct Vector3 value,
++        ICompositionEasingFunction *function )
+ {
+     struct scalar_key_frame_animation *impl = impl_from_IVector3KeyFrameAnimation( iface );
++    HRESULT hr;
+ 
+-    TRACE( "iface %p, key %f, value {%f, %f, %f}.\n", iface, key, value.X, value.Y, value.Z );
++    TRACE( "iface %p, key %f, value {%f, %f, %f}, function %p.\n", iface, key, value.X, value.Y, value.Z, function );
+     if (!(key >= 0.0f && key <= 1.0f)) return E_INVALIDARG;
++    if (FAILED(hr = key_frames_insert( &impl->frames, key, &value, function ))) return hr;
+     ++impl->key_frame_count;
+     if (!impl->has_final_value || key >= impl->final_key)
+     {
+@@ -5317,11 +5378,10 @@
+     return S_OK;
+ }
+ 
+-static HRESULT WINAPI vector3_key_frame_animation_InsertKeyFrameWithEasingFunction(
+-        IVector3KeyFrameAnimation *iface, FLOAT key, struct Vector3 value,
+-        ICompositionEasingFunction *function )
++static HRESULT WINAPI vector3_key_frame_animation_InsertKeyFrame( IVector3KeyFrameAnimation *iface,
++        FLOAT key, struct Vector3 value )
+ {
+-    return vector3_key_frame_animation_InsertKeyFrame( iface, key, value );
++    return vector3_key_frame_animation_InsertKeyFrameWithEasingFunction( iface, key, value, NULL );
+ }
+ 
+ static const IVector3KeyFrameAnimationVtbl vector3_key_frame_animation_vtbl =
+@@ -5478,6 +5538,7 @@
+     struct scalar_key_frame_animation *impl = scalar_animation_from_IKeyFrameAnimation( iface );
+ 
+     if (key < 0.0f || key > 1.0f || !expression) return E_INVALIDARG;
++    FIXME( "Ignoring expression %s at key %f.\n", debugstr_hstring( expression ), key );
+     ++impl->key_frame_count;
+     return S_OK;
+ }
+@@ -5489,6 +5550,7 @@
+     struct scalar_key_frame_animation *impl = scalar_animation_from_IKeyFrameAnimation( iface );
+ 
+     if (key < 0.0f || key > 1.0f || !expression) return E_INVALIDARG;
++    FIXME( "Ignoring expression %s at key %f.\n", debugstr_hstring( expression ), key );
+     ++impl->key_frame_count;
+     return S_OK;
+ }
+@@ -5768,7 +5830,7 @@
+     impl->ICompositionAnimationBase_iface.lpVtbl = &scalar_composition_animation_base_vtbl;
+     impl->ICompositionObject_iface.lpVtbl = &scalar_animation_composition_object_vtbl;
+     impl->compositor = compositor;
+-    impl->duration.Duration = 10000000;
++    impl->duration.Duration = 2500000;
+     impl->iteration_count = 1;
+     impl->ref = 1;
+     ICompositor_AddRef( compositor );
+@@ -5808,7 +5870,7 @@
+     impl->ICompositionAnimationBase_iface.lpVtbl = &scalar_composition_animation_base_vtbl;
+     impl->ICompositionObject_iface.lpVtbl = &scalar_animation_composition_object_vtbl;
+     impl->compositor = compositor;
+-    impl->duration.Duration = 10000000;
++    impl->duration.Duration = 2500000;
+     impl->iteration_count = 1;
+     impl->is_boolean = TRUE;
+     impl->ref = 1;
+@@ -6427,6 +6489,150 @@
+     return S_OK;
+ }
+ 
++static void key_frame_easing_init( struct key_frame_easing *easing, ICompositionEasingFunction *function )
++{
++    memset( easing, 0, sizeof(*easing) );
++    if (function && function->lpVtbl == &composition_easing_function_vtbl)
++        easing->kind = KEY_FRAME_LINEAR;
++    else if (function && function->lpVtbl == &step_composition_easing_function_vtbl)
++    {
++        struct step_easing_function *step = step_from_ICompositionEasingFunction( function );
++
++        easing->kind = KEY_FRAME_STEP;
++        easing->initial_step = step->initial_step;
++        easing->final_step = step->final_step;
++        easing->step_count = step->step_count;
++        easing->initial_single_frame = step->initial_single_frame;
++        easing->final_single_frame = step->final_single_frame;
++    }
++    else
++    {
++        easing->kind = KEY_FRAME_BEZIER;
++        if (function && function->lpVtbl == &cubic_composition_easing_function_vtbl)
++        {
++            struct cubic_bezier_easing_function *cubic = cubic_from_ICompositionEasingFunction( function );
++
++            easing->point1 = cubic->point1;
++            easing->point2 = cubic->point2;
++        }
++        else
++        {
++            if (function) FIXME( "Unknown easing function %p.\n", function );
++            /* Windows uses this curve for key frames without an easing function. */
++            easing->point1 = (struct Vector2){0.41f, 0.52f};
++            easing->point2 = (struct Vector2){0.0f, 0.94f};
++        }
++    }
++}
++
++static double bezier_component( double t, double first, double second )
++{
++    return 3.0 * (1.0 - t) * (1.0 - t) * t * first + 3.0 * (1.0 - t) * t * t * second + t * t * t;
++}
++
++static double key_frame_ease( const struct key_frame_easing *easing, double progress )
++{
++    double low = 0.0, high = 1.0, middle = 0.5;
++    int i, levels, step;
++
++    switch (easing->kind)
++    {
++        case KEY_FRAME_BEZIER:
++            for (i = 0; i < 40; ++i)
++            {
++                middle = (low + high) / 2.0;
++                if (bezier_component( middle, easing->point1.X, easing->point2.X ) < progress) low = middle;
++                else high = middle;
++            }
++            return bezier_component( middle, easing->point1.Y, easing->point2.Y );
++        case KEY_FRAME_STEP:
++            if (easing->step_count < 1) return progress;
++            /* Every level lasts as long as the others, a single frame level takes no time. */
++            levels = easing->final_step - easing->initial_step + 1 -
++                    !!easing->initial_single_frame - !!easing->final_single_frame;
++            step = easing->initial_step + !!easing->initial_single_frame;
++            if (levels > 0) step += min( (int)(progress * levels), levels - 1 );
++            return (double)step / easing->step_count;
++        default:
++            return progress;
++    }
++}
++
++HRESULT key_frame_curve_create( IInspectable *animation, BOOL vector, struct key_frame_curve **result )
++{
++    struct scalar_key_frame_animation *impl;
++    IExpressionAnimation *expression;
++    struct key_frame_curve *curve;
++    IUnknown *typed;
++    HRESULT hr = S_OK;
++
++    *result = NULL;
++    if (!animation) return E_INVALIDARG;
++    if (SUCCEEDED(IInspectable_QueryInterface( animation, &IID_IExpressionAnimation, (void **)&expression )))
++    {
++        FIXME( "Expression animation %p is not evaluated.\n", animation );
++        IExpressionAnimation_Release( expression );
++        return (*result = calloc( 1, sizeof(*curve) )) ? S_OK : E_OUTOFMEMORY;
++    }
++    if (FAILED(IInspectable_QueryInterface( animation, vector ? &IID_IVector3KeyFrameAnimation :
++            &IID_IScalarKeyFrameAnimation, (void **)&typed ))) return E_INVALIDARG;
++    if (vector && ((IVector3KeyFrameAnimation *)typed)->lpVtbl == &vector3_key_frame_animation_vtbl)
++        impl = impl_from_IVector3KeyFrameAnimation( (IVector3KeyFrameAnimation *)typed );
++    else if (!vector && ((IScalarKeyFrameAnimation *)typed)->lpVtbl == &scalar_key_frame_animation_vtbl)
++        impl = impl_from_IScalarKeyFrameAnimation( (IScalarKeyFrameAnimation *)typed );
++    else
++    {
++        IUnknown_Release( typed );
++        return E_INVALIDARG;
++    }
++    if (!(curve = calloc( 1, offsetof( struct key_frame_curve, frames[impl->frames.count] ) ))) hr = E_OUTOFMEMORY;
++    else
++    {
++        curve->delay = max( impl->delay_time.Duration, 0 ) / 10000000.0;
++        curve->duration = max( impl->duration.Duration, 0 ) / 10000000.0;
++        curve->iterations = impl->iteration_behavior ? INFINITY : max( impl->iteration_count, 1 );
++        curve->count = impl->frames.count;
++        memcpy( curve->frames, impl->frames.items, curve->count * sizeof(*curve->frames) );
++        *result = curve;
++    }
++    IUnknown_Release( typed );
++    return hr;
++}
++
++/* Returns whether the animation is still running after the elapsed seconds. */
++BOOL key_frame_curve_evaluate( const struct key_frame_curve *curve, const struct Vector3 *start,
++        double elapsed, struct Vector3 *value )
++{
++    double progress = 1.0, iteration, eased, previous_key = 0.0;
++    BOOL running = FALSE;
++    UINT i;
++
++    *value = *start;
++    elapsed -= curve->delay;
++    if (elapsed < 0.0) return TRUE;
++    if (curve->duration > 0.0 && elapsed < curve->duration * curve->iterations)
++    {
++        progress = modf( elapsed / curve->duration, &iteration );
++        running = TRUE;
++    }
++    for (i = 0; i < curve->count; ++i)
++    {
++        const struct key_frame *frame = &curve->frames[i];
++
++        if (progress < frame->key)
++        {
++            eased = key_frame_ease( &frame->easing, (progress - previous_key) / (frame->key - previous_key) );
++            value->X += (frame->value.X - value->X) * eased;
++            value->Y += (frame->value.Y - value->Y) * eased;
++            value->Z += (frame->value.Z - value->Z) * eased;
++            break;
++        }
++        *value = frame->value;
++        previous_key = frame->key;
++    }
++    return running;
++}
++
+ #define COMPOSITOR_STUB(name, type) \
+     static HRESULT WINAPI compositor_##name( ICompositor *iface, type **result ) \
+     { \
+--- a/dlls/windows.ui/interactions.c
++++ b/dlls/windows.ui/interactions.c
+@@ -1073,6 +1073,12 @@
+     struct interaction_tracker *tracker;
+     ULONGLONG last_tick;
+     INT32 request_id;
++    struct key_frame_curve *position_curve;
++    struct key_frame_curve *scale_curve;
++    struct Vector3 position_start;
++    struct Vector3 scale_start;
++    ULONGLONG position_tick;
++    ULONGLONG scale_tick;
+ };
+ 
+ static struct list tracker_inertia_operations = LIST_INIT(tracker_inertia_operations);
+@@ -1084,6 +1090,17 @@
+ static void tracker_inertia_advance_locked( struct interaction_tracker *impl, ULONGLONG now,
+         struct list *released, struct list *discarded );
+ 
++/* The tick count only moves once per timer interrupt, too coarse for smooth movement. */
++static ULONGLONG tracker_time(void)
++{
++    LARGE_INTEGER counter, frequency;
++
++    QueryPerformanceCounter( &counter );
++    QueryPerformanceFrequency( &frequency );
++    return counter.QuadPart / frequency.QuadPart * 1000 +
++            counter.QuadPart % frequency.QuadPart * 1000 / frequency.QuadPart;
++}
++
+ static inline struct interaction_tracker *impl_from_IInteractionTracker( IInteractionTracker *iface )
+ {
+     return CONTAINING_RECORD( iface, struct interaction_tracker, IInteractionTracker_iface );
+@@ -1140,6 +1157,7 @@
+     TRACKER_FRAME,
+     TRACKER_INERTIA,
+     TRACKER_IDLE,
++    TRACKER_CUSTOM,
+ };
+ 
+ struct tracker_state_args
+@@ -1149,6 +1167,7 @@
+     IInteractionTrackerInertiaStateEnteredArgs3 IInteractionTrackerInertiaStateEnteredArgs3_iface;
+     IInteractionTrackerIdleStateEnteredArgs IInteractionTrackerIdleStateEnteredArgs_iface;
+     IInteractionTrackerIdleStateEnteredArgs2 IInteractionTrackerIdleStateEnteredArgs2_iface;
++    IInteractionTrackerCustomAnimationStateEnteredArgs IInteractionTrackerCustomAnimationStateEnteredArgs_iface;
+     enum tracker_notification_kind kind;
+     LONG ref;
+     INT32 request_id;
+@@ -1166,6 +1185,7 @@
+     *out = NULL;
+     if (IsEqualGUID( iid, &IID_IUnknown ) || IsEqualGUID( iid, &IID_IInspectable ) || IsEqualGUID( iid, &IID_IAgileObject ))
+         *out = impl->kind == TRACKER_INERTIA ? (void *)&impl->IInteractionTrackerInertiaStateEnteredArgs_iface :
++                impl->kind == TRACKER_CUSTOM ? (void *)&impl->IInteractionTrackerCustomAnimationStateEnteredArgs_iface :
+                 (void *)&impl->IInteractionTrackerIdleStateEnteredArgs_iface;
+     else if (impl->kind == TRACKER_INERTIA)
+     {
+@@ -1176,6 +1196,11 @@
+         else if (IsEqualGUID( iid, &IID_IInteractionTrackerInertiaStateEnteredArgs3 ))
+             *out = &impl->IInteractionTrackerInertiaStateEnteredArgs3_iface;
+     }
++    else if (impl->kind == TRACKER_CUSTOM)
++    {
++        if (IsEqualGUID( iid, &IID_IInteractionTrackerCustomAnimationStateEnteredArgs ))
++            *out = &impl->IInteractionTrackerCustomAnimationStateEnteredArgs_iface;
++    }
+     else if (IsEqualGUID( iid, &IID_IInteractionTrackerIdleStateEnteredArgs ))
+         *out = &impl->IInteractionTrackerIdleStateEnteredArgs_iface;
+     else if (IsEqualGUID( iid, &IID_IInteractionTrackerIdleStateEnteredArgs2 ))
+@@ -1195,7 +1220,7 @@
+ static HRESULT tracker_state_iids( struct tracker_state_args *impl, ULONG *count, IID **iids )
+ {
+     if (!count || !iids) return E_POINTER;
+-    *count = impl->kind == TRACKER_INERTIA ? 3 : 2;
++    *count = impl->kind == TRACKER_INERTIA ? 3 : impl->kind == TRACKER_CUSTOM ? 1 : 2;
+     if (!(*iids = CoTaskMemAlloc( *count * sizeof(**iids) ))) return E_OUTOFMEMORY;
+     if (impl->kind == TRACKER_INERTIA)
+     {
+@@ -1203,6 +1228,8 @@
+         (*iids)[1] = IID_IInteractionTrackerInertiaStateEnteredArgs2;
+         (*iids)[2] = IID_IInteractionTrackerInertiaStateEnteredArgs3;
+     }
++    else if (impl->kind == TRACKER_CUSTOM)
++        (*iids)[0] = IID_IInteractionTrackerCustomAnimationStateEnteredArgs;
+     else
+     {
+         (*iids)[0] = IID_IInteractionTrackerIdleStateEnteredArgs;
+@@ -1214,7 +1241,8 @@
+ static HRESULT tracker_state_name( struct tracker_state_args *impl, HSTRING *name )
+ {
+     const WCHAR *value = impl->kind == TRACKER_INERTIA ?
+-            RuntimeClass_Windows_UI_Composition_Interactions_InteractionTrackerInertiaStateEnteredArgs :
++            RuntimeClass_Windows_UI_Composition_Interactions_InteractionTrackerInertiaStateEnteredArgs : impl->kind == TRACKER_CUSTOM ?
++            RuntimeClass_Windows_UI_Composition_Interactions_InteractionTrackerCustomAnimationStateEnteredArgs :
+             RuntimeClass_Windows_UI_Composition_Interactions_InteractionTrackerIdleStateEnteredArgs;
+     if (!name) return E_POINTER;
+     return WindowsCreateString( value, wcslen( value ), name );
+@@ -1559,6 +1587,61 @@
+     tracker_idle_args2_get_IsFromBinding,
+ };
+ 
++static inline struct tracker_state_args *tracker_custom_args_impl( IInteractionTrackerCustomAnimationStateEnteredArgs *iface )
++{
++    return CONTAINING_RECORD( iface, struct tracker_state_args, IInteractionTrackerCustomAnimationStateEnteredArgs_iface );
++}
++
++static HRESULT WINAPI tracker_custom_args_QueryInterface( IInteractionTrackerCustomAnimationStateEnteredArgs *iface, REFIID iid, void **out )
++{
++    return tracker_state_query( tracker_custom_args_impl( iface ), iid, out );
++}
++
++static ULONG WINAPI tracker_custom_args_AddRef( IInteractionTrackerCustomAnimationStateEnteredArgs *iface )
++{
++    return InterlockedIncrement( &tracker_custom_args_impl( iface )->ref );
++}
++
++static ULONG WINAPI tracker_custom_args_Release( IInteractionTrackerCustomAnimationStateEnteredArgs *iface )
++{
++    return tracker_state_release( tracker_custom_args_impl( iface ) );
++}
++
++static HRESULT WINAPI tracker_custom_args_GetIids( IInteractionTrackerCustomAnimationStateEnteredArgs *iface, ULONG *count, IID **iids )
++{
++    return tracker_state_iids( tracker_custom_args_impl( iface ), count, iids );
++}
++
++static HRESULT WINAPI tracker_custom_args_GetRuntimeClassName( IInteractionTrackerCustomAnimationStateEnteredArgs *iface, HSTRING *name )
++{
++    return tracker_state_name( tracker_custom_args_impl( iface ), name );
++}
++
++static HRESULT WINAPI tracker_custom_args_GetTrustLevel( IInteractionTrackerCustomAnimationStateEnteredArgs *iface, TrustLevel *level )
++{
++    if (!level) return E_POINTER;
++    *level = BaseTrust;
++    return S_OK;
++}
++
++static HRESULT WINAPI tracker_custom_args_get_RequestId( IInteractionTrackerCustomAnimationStateEnteredArgs *iface, INT32 *value )
++{
++    if (!value) return E_POINTER;
++    *value = tracker_custom_args_impl( iface )->request_id;
++    return S_OK;
++}
++
++static const IInteractionTrackerCustomAnimationStateEnteredArgsVtbl tracker_custom_args_vtbl =
++{
++    tracker_custom_args_QueryInterface,
++    tracker_custom_args_AddRef,
++    tracker_custom_args_Release,
++    tracker_custom_args_GetIids,
++    tracker_custom_args_GetRuntimeClassName,
++    tracker_custom_args_GetTrustLevel,
++    tracker_custom_args_get_RequestId,
++};
++
+ struct tracker_notification
+ {
+     struct list entry;
+@@ -1731,6 +1814,9 @@
+             else if (notification->kind == TRACKER_IDLE)
+                 hr = IInteractionTrackerOwner_IdleStateEntered( owner, notification->sender,
+                         (IInteractionTrackerIdleStateEnteredArgs *)notification->args );
++            else if (notification->kind == TRACKER_CUSTOM)
++                hr = IInteractionTrackerOwner_CustomAnimationStateEntered( owner, notification->sender,
++                        (IInteractionTrackerCustomAnimationStateEnteredArgs *)notification->args );
+             else
+                 hr = IInteractionTrackerOwner_ValuesChanged( owner, notification->sender,
+                         (IInteractionTrackerValuesChangedArgs *)notification->args );
+@@ -1854,6 +1940,7 @@
+     args->IInteractionTrackerInertiaStateEnteredArgs3_iface.lpVtbl = &tracker_inertia_args3_vtbl;
+     args->IInteractionTrackerIdleStateEnteredArgs_iface.lpVtbl = &tracker_idle_args_vtbl;
+     args->IInteractionTrackerIdleStateEnteredArgs2_iface.lpVtbl = &tracker_idle_args2_vtbl;
++    args->IInteractionTrackerCustomAnimationStateEnteredArgs_iface.lpVtbl = &tracker_custom_args_vtbl;
+     args->ref = 1;
+     args->kind = kind;
+     args->request_id = request_id;
+@@ -1864,6 +1951,7 @@
+     args->impulse = kind == TRACKER_INERTIA;
+     args->from_binding = from_binding;
+     notification->args = kind == TRACKER_INERTIA ? (IInspectable *)&args->IInteractionTrackerInertiaStateEnteredArgs_iface :
++            kind == TRACKER_CUSTOM ? (IInspectable *)&args->IInteractionTrackerCustomAnimationStateEnteredArgs_iface :
+             (IInspectable *)&args->IInteractionTrackerIdleStateEnteredArgs_iface;
+     notification->kind = kind;
+     notification->sender = &impl->IInteractionTracker_iface;
+@@ -2270,7 +2358,7 @@
+     list_init( &released );
+     list_init( &discarded );
+     EnterCriticalSection( &tracker_binding_cs );
+-    tracker_inertia_advance_locked( impl, GetTickCount64(), &released, &discarded );
++    tracker_inertia_advance_locked( impl, tracker_time(), &released, &discarded );
+     EnterCriticalSection( &impl->animation_cs );
+     previous = position ? impl->position_decay_rate : impl->scale_decay_rate;
+     if (position)
+@@ -2481,6 +2569,8 @@
+     if (!InterlockedDecrement( &operation->ref ))
+     {
+         tracker = &operation->tracker->IInteractionTracker_iface;
++        free( operation->position_curve );
++        free( operation->scale_curve );
+         free( operation );
+         IInteractionTracker_Release( tracker );
+     }
+@@ -2537,6 +2627,47 @@
+     return value;
+ }
+ 
++static BOOL tracker_animated( const struct tracker_inertia_operation *operation )
++{
++    return operation->position_curve || operation->scale_curve;
++}
++
++static void tracker_animation_stop_locked( struct tracker_inertia_operation *operation )
++{
++    free( operation->position_curve );
++    free( operation->scale_curve );
++    operation->position_curve = operation->scale_curve = NULL;
++}
++
++static BOOL tracker_animation_evaluate_locked( struct interaction_tracker *impl, ULONGLONG now,
++        struct Vector3 *position, FLOAT *scale )
++{
++    struct tracker_inertia_operation *operation = impl->inertia;
++    struct Vector3 value;
++    BOOL running = FALSE;
++
++    *position = impl->position;
++    *scale = impl->scale;
++    if (operation->scale_curve)
++    {
++        running = key_frame_curve_evaluate( operation->scale_curve, &operation->scale_start,
++                (now - operation->scale_tick) / 1000.0, &value );
++        *scale = value.X;
++        *position = tracker_scale_position( *position, impl->scale_center, impl->scale, *scale );
++    }
++    if (operation->position_curve && key_frame_curve_evaluate( operation->position_curve,
++            &operation->position_start, (now - operation->position_tick) / 1000.0, position )) running = TRUE;
++    return running;
++}
++
++static BOOL tracker_within_bounds( const struct interaction_tracker *impl )
++{
++    return impl->position.X >= impl->min_position.X && impl->position.X <= impl->max_position.X &&
++            impl->position.Y >= impl->min_position.Y && impl->position.Y <= impl->max_position.Y &&
++            impl->position.Z >= impl->min_position.Z && impl->position.Z <= impl->max_position.Z &&
++            impl->scale >= impl->min_scale && impl->scale <= impl->max_scale;
++}
++
+ static void tracker_inertia_advance_locked( struct interaction_tracker *impl, ULONGLONG now,
+         struct list *released, struct list *discarded )
+ {
+@@ -2546,7 +2677,7 @@
+     INT32 request_id;
+     double elapsed;
+     FLOAT scale;
+-    BOOL finished;
++    BOOL finished, animated, running = FALSE;
+ 
+     list_init( &changed );
+     EnterCriticalSection( &impl->animation_cs );
+@@ -2559,6 +2690,11 @@
+     elapsed = (now - operation->last_tick) / 1000.0;
+     operation->last_tick = now;
+     request_id = operation->request_id;
++    if ((animated = tracker_animated( operation )))
++    {
++        running = tracker_animation_evaluate_locked( impl, now, &position, &scale );
++        goto update;
++    }
+     position.X = tracker_inertia_axis( impl->position.X, &impl->position_velocity.X,
+             impl->position_decay.X, impl->min_position.X, impl->max_position.X, elapsed );
+     position.Y = tracker_inertia_axis( impl->position.Y, &impl->position_velocity.Y,
+@@ -2571,6 +2707,7 @@
+     position.X = min( max( position.X, impl->min_position.X ), impl->max_position.X );
+     position.Y = min( max( position.Y, impl->min_position.Y ), impl->max_position.Y );
+     position.Z = min( max( position.Z, impl->min_position.Z ), impl->max_position.Z );
++update:
+     if (impl->position.Z != position.Z) interaction_tracker_mark_changed( impl, &changed );
+     impl->position.Z = position.Z;
+     ++impl->animation_revision;
+@@ -2582,9 +2719,17 @@
+     tracker_inertia_predict_locked( impl );
+     finished = !impl->position_velocity.X && !impl->position_velocity.Y && !impl->position_velocity.Z &&
+             !impl->scale_velocity;
++    if (animated)
++    {
++        finished = !running && tracker_within_bounds( impl );
++        /* An animation may leave the bounds, inertia then brings the tracker back. */
++        if (!running && !finished) tracker_animation_stop_locked( operation );
++    }
+     if (finished) impl->clamp_position = TRUE;
+     LeaveCriticalSection( &impl->animation_cs );
+     interaction_tracker_notify_changes( impl, request_id, TRUE, &changed, discarded );
++    if (animated && !running && !finished)
++        interaction_tracker_queue_state( impl, TRACKER_INERTIA, request_id, FALSE, discarded );
+     if (finished)
+     {
+         tracker_inertia_cancel_locked( impl, released );
+@@ -2623,7 +2768,7 @@
+             interaction_tracker_evaluate_bounds( operation->tracker );
+ 
+         EnterCriticalSection( &tracker_binding_cs );
+-        now = GetTickCount64();
++        now = tracker_time();
+         LIST_FOR_EACH_ENTRY( operation, &pending, struct tracker_inertia_operation, pending_entry )
+             if (operation->tracker->inertia == operation)
+                 tracker_inertia_advance_locked( operation->tracker, now, &released, &discarded );
+@@ -2641,10 +2786,38 @@
+     if (SUCCEEDED(initialized)) CoUninitialize();
+ }
+ 
++/* Gives the tracker an operation and a running worker, a failure can leave an operation to cancel. */
++static HRESULT tracker_inertia_start_locked( struct interaction_tracker *impl, ULONGLONG now )
++{
++    struct tracker_inertia_operation *operation;
++    HRESULT hr;
++
++    if (!impl->inertia)
++    {
++        if (!(operation = calloc( 1, sizeof(*operation) ))) return E_OUTOFMEMORY;
++        operation->ref = 1;
++        operation->tracker = impl;
++        operation->last_tick = now;
++        IInteractionTracker_AddRef( &impl->IInteractionTracker_iface );
++        impl->inertia = operation;
++        list_add_tail( &tracker_inertia_operations, &operation->entry );
++    }
++    if (!tracker_inertia_worker_active)
++    {
++        tracker_inertia_worker_active = TRUE;
++        if (!TrySubmitThreadpoolCallback( tracker_inertia_worker, NULL, NULL ))
++        {
++            tracker_inertia_worker_active = FALSE;
++            hr = HRESULT_FROM_WIN32( GetLastError() );
++            return FAILED(hr) ? hr : E_FAIL;
++        }
++    }
++    return S_OK;
++}
++
+ static HRESULT tracker_inertia_add_velocity( struct interaction_tracker *impl,
+         struct Vector3 velocity, FLOAT scale_velocity, const struct Vector3 *center_point, INT32 *request_id )
+ {
+-    struct tracker_inertia_operation *operation;
+     struct Vector3 combined;
+     FLOAT combined_scale;
+     struct list released, discarded;
+@@ -2660,7 +2833,7 @@
+     list_init( &released );
+     list_init( &discarded );
+     EnterCriticalSection( &tracker_binding_cs );
+-    now = GetTickCount64();
++    now = tracker_time();
+     tracker_inertia_advance_locked( impl, now, &released, &discarded );
+     EnterCriticalSection( &impl->animation_cs );
+     combined = (struct Vector3){impl->position_velocity.X + velocity.X,
+@@ -2669,31 +2842,10 @@
+     if (impl->notifications_closed) hr = RO_E_CLOSED;
+     else if (!isfinite( combined.X ) || !isfinite( combined.Y ) || !isfinite( combined.Z ) ||
+             !isfinite( combined_scale )) hr = E_INVALIDARG;
+-    if (SUCCEEDED(hr) && !impl->inertia)
+-    {
+-        if (!(operation = calloc( 1, sizeof(*operation) ))) hr = E_OUTOFMEMORY;
+-        else
+-        {
+-            operation->ref = 1;
+-            operation->tracker = impl;
+-            operation->last_tick = now;
+-            IInteractionTracker_AddRef( &impl->IInteractionTracker_iface );
+-            impl->inertia = operation;
+-            list_add_tail( &tracker_inertia_operations, &operation->entry );
+-        }
+-    }
+-    if (SUCCEEDED(hr) && !tracker_inertia_worker_active)
+-    {
+-        tracker_inertia_worker_active = TRUE;
+-        if (!TrySubmitThreadpoolCallback( tracker_inertia_worker, NULL, NULL ))
+-        {
+-            tracker_inertia_worker_active = FALSE;
+-            hr = HRESULT_FROM_WIN32( GetLastError() );
+-            if (SUCCEEDED(hr)) hr = E_FAIL;
+-        }
+-    }
++    if (SUCCEEDED(hr)) hr = tracker_inertia_start_locked( impl, now );
+     if (SUCCEEDED(hr))
+     {
++        tracker_animation_stop_locked( impl->inertia );
+         impl->position_velocity = combined;
+         impl->scale_velocity = combined_scale;
+         if (center_point) impl->scale_center = *center_point;
+@@ -2710,6 +2862,65 @@
+     return hr;
+ }
+ 
++static HRESULT tracker_animate( struct interaction_tracker *impl, IInspectable *animation,
++        const struct Vector3 *center_point, INT32 *request_id )
++{
++    struct list released, discarded;
++    struct key_frame_curve *curve;
++    BOOL entered = FALSE;
++    ULONGLONG now;
++    HRESULT hr;
++
++    if (!request_id) return E_POINTER;
++    if (center_point && (!isfinite( center_point->X ) || !isfinite( center_point->Y ) ||
++            !isfinite( center_point->Z ))) return E_INVALIDARG;
++    if (FAILED(hr = key_frame_curve_create( animation, !center_point, &curve ))) return hr;
++    list_init( &released );
++    list_init( &discarded );
++    EnterCriticalSection( &tracker_binding_cs );
++    now = tracker_time();
++    tracker_inertia_advance_locked( impl, now, &released, &discarded );
++    EnterCriticalSection( &impl->animation_cs );
++    hr = impl->notifications_closed ? RO_E_CLOSED : tracker_inertia_start_locked( impl, now );
++    if (SUCCEEDED(hr))
++    {
++        struct tracker_inertia_operation *operation = impl->inertia;
++
++        /* Another request during an animation takes over without entering the state again. */
++        entered = !tracker_animated( operation );
++        impl->position_velocity = (struct Vector3){0};
++        impl->scale_velocity = 0.0f;
++        impl->clamp_position = FALSE;
++        if (center_point)
++        {
++            free( operation->scale_curve );
++            operation->scale_curve = curve;
++            operation->scale_start = (struct Vector3){impl->scale};
++            operation->scale_tick = now;
++            impl->scale_center = *center_point;
++        }
++        else
++        {
++            free( operation->position_curve );
++            operation->position_curve = curve;
++            operation->position_start = impl->position;
++            operation->position_tick = now;
++        }
++        curve = NULL;
++        *request_id = operation->request_id = interaction_tracker_next_request_id( impl );
++        tracker_inertia_predict_locked( impl );
++    }
++    LeaveCriticalSection( &impl->animation_cs );
++    if (entered) interaction_tracker_queue_state( impl, TRACKER_CUSTOM, *request_id, FALSE, &discarded );
++    else if (FAILED(hr) && impl->inertia && !tracker_inertia_worker_active)
++        tracker_inertia_cancel_locked( impl, &released );
++    LeaveCriticalSection( &tracker_binding_cs );
++    free( curve );
++    tracker_notifications_free( &discarded );
++    tracker_inertia_free_list( &released );
++    return hr;
++}
++
+ static HRESULT interaction_tracker_update_position( struct interaction_tracker *impl,
+         struct Vector3 value, BOOL relative, BOOL clamp, INT32 *request_id )
+ {
+@@ -2786,15 +2997,8 @@
+ static HRESULT WINAPI interaction_tracker_TryUpdatePositionWithAnimation( IInteractionTracker *iface,
+         IInspectable *animation, INT32 *request_id )
+ {
+-    struct interaction_tracker *impl = impl_from_IInteractionTracker( iface );
+-    HRESULT hr = S_OK;
+-
+-    if (!request_id) return E_POINTER;
+-    EnterCriticalSection( &impl->animation_cs );
+-    if (impl->notifications_closed) hr = RO_E_CLOSED;
+-    else *request_id = interaction_tracker_next_request_id( impl );
+-    LeaveCriticalSection( &impl->animation_cs );
+-    return hr;
++    TRACE( "iface %p, animation %p, request_id %p.\n", iface, animation, request_id );
++    return tracker_animate( impl_from_IInteractionTracker( iface ), animation, NULL, request_id );
+ }
+ 
+ static HRESULT WINAPI interaction_tracker_TryUpdatePositionWithAdditionalVelocity(
+@@ -2845,15 +3049,8 @@
+ static HRESULT WINAPI interaction_tracker_TryUpdateScaleWithAnimation( IInteractionTracker *iface,
+         IInspectable *animation, struct Vector3 center_point, INT32 *request_id )
+ {
+-    struct interaction_tracker *impl = impl_from_IInteractionTracker( iface );
+-    HRESULT hr = S_OK;
+-
+-    if (!request_id) return E_POINTER;
+-    EnterCriticalSection( &impl->animation_cs );
+-    if (impl->notifications_closed) hr = RO_E_CLOSED;
+-    else *request_id = interaction_tracker_next_request_id( impl );
+-    LeaveCriticalSection( &impl->animation_cs );
+-    return hr;
++    TRACE( "iface %p, animation %p, request_id %p.\n", iface, animation, request_id );
++    return tracker_animate( impl_from_IInteractionTracker( iface ), animation, &center_point, request_id );
+ }
+ 
+ static HRESULT WINAPI interaction_tracker_TryUpdateScaleWithAdditionalVelocity(
+@@ -2987,7 +3184,7 @@
+ 
+     if (!value) return E_POINTER;
+     EnterCriticalSection( &impl->animation_cs );
+-    *value = impl->inertia != NULL;
++    *value = impl->inertia && !tracker_animated( impl->inertia );
+     LeaveCriticalSection( &impl->animation_cs );
+     return S_OK;
+ }
