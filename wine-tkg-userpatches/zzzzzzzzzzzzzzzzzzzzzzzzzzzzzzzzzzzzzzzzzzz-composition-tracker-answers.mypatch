@@ -1,0 +1,27 @@
+windows.ui: Answer every request of an interaction tracker.
+
+Excel waits for a ValuesChanged with the id of its request. Without one it keeps
+treating the pane as being at its old position, and clears the tiles it needs.
+
+diff --git a/dlls/windows.ui/interactions.c b/dlls/windows.ui/interactions.c
+index 8917585..9c4f669 100644
+--- a/dlls/windows.ui/interactions.c
++++ b/dlls/windows.ui/interactions.c
+@@ -2968,6 +2968,8 @@ static HRESULT interaction_tracker_update_position( struct interaction_tracker *
+     LeaveCriticalSection( &impl->animation_cs );
+     interaction_tracker_update_axis( impl, InteractionBindingAxisModes_PositionX, value.X, &changed );
+     interaction_tracker_update_axis( impl, InteractionBindingAxisModes_PositionY, value.Y, &changed );
++    /* Applications wait for the answer to their request, even if the tracker is already there. */
++    interaction_tracker_mark_changed( impl, &changed );
+     interaction_tracker_notify_changes( impl, *request_id, FALSE, &changed, &discarded );
+     if (was_active) interaction_tracker_queue_state( impl, TRACKER_IDLE, *request_id, FALSE, &discarded );
+     LeaveCriticalSection( &tracker_binding_cs );
+@@ -3038,6 +3040,7 @@ static HRESULT WINAPI interaction_tracker_TryUpdateScale( IInteractionTracker *i
+     impl->clamp_position = TRUE;
+     LeaveCriticalSection( &impl->animation_cs );
+     interaction_tracker_update_axis( impl, InteractionBindingAxisModes_Scale, value, &changed );
++    interaction_tracker_mark_changed( impl, &changed );
+     interaction_tracker_notify_changes( impl, *request_id, FALSE, &changed, &discarded );
+     if (was_active) interaction_tracker_queue_state( impl, TRACKER_IDLE, *request_id, FALSE, &discarded );
+     LeaveCriticalSection( &tracker_binding_cs );
+
